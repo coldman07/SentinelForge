@@ -98,6 +98,7 @@ services:
       SF_ASSISTANT_URL: http://assistant:8090
       SF_ASSISTANT_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
       SF_INTERNAL_API_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
+      SF_TRUST_LOOPBACK_HOST_HEADER: "true"
       SF_OPA_URL: http://opa:8181
       SF_DETECTION_BIN: /usr/local/bin/sentinelforge-detection
       SF_CONTROL_STATE_PATH: /data/control-plane.json

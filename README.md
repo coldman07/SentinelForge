@@ -383,36 +383,47 @@ SentinelForge/
 
 ## 🚀 Getting Started
 
-> The full platform is not runnable yet. For the local pipeline, start NATS and ClickHouse, then run the gateway, event-store consumer and Sigma worker in separate terminals. The dashboard is served by the gateway and displays stored telemetry and detections.
+The ingestion, storage, dashboard, Sigma detection, and UEBA slices run locally with Docker Compose. This quick start uses the development-only Compose credentials; do not expose these services to an untrusted network.
 
 ```bash
 git clone https://github.com/coldman07/SentinelForge.git
 cd SentinelForge
 
-# Start the local event bus, event store, and UEBA worker
-docker compose -f deploy/docker-compose.yml up -d nats clickhouse ueba
-
-# Terminal 1, from the repository root: start the gateway
-cd gateway
-go run .
+# Start the local gateway, dashboard, event bus, ClickHouse store, and workers
+docker compose -f deploy/docker-compose.yml up -d --build nats clickhouse gateway event-store detection ueba
 ```
 
-Open `http://127.0.0.1:8080/` on the gateway machine. The event API that feeds the dashboard only accepts loopback connections.
+Wait for ClickHouse and NATS to become healthy, then open `http://127.0.0.1:8080/`. The gateway dashboard and event API bind to loopback. The first startup builds the Go and Rust images and may take several minutes.
 
-**Terminal 2, from the repository root:** start the ClickHouse consumer.
+### Send a test event
 
-```bash
-cd gateway
-go run ./cmd/event-store
+The included demo Sigma rule matches a process command line containing `sentinelforge-demo-marker`. Post this synthetic event to exercise ingestion, JetStream, detection, ClickHouse storage, and the dashboard. Use a new `event_id` each time you send it.
+
+```sh
+curl -i http://127.0.0.1:8080/v1/events \
+  -H 'Content-Type: application/json' \
+  -d '{"event_id":"8a73b89f-140a-4ff4-883a-3b56e13642ef","timestamp":"2026-11-09T00:00:00Z","host":{"host_id":"demo-linux-01","os":"linux","os_version":"local-demo","agent_version":"0.1.0"},"category":"process","action":"create","user":{"name":"demo-user","privilege":"standard"},"process":{"pid":48123,"name":"demo-process","path":"/usr/bin/demo-process","command_line":"demo-process --sentinelforge-demo-marker"},"raw":{"source":"manual-demo","provider":"quick-start"},"schema_version":"1.0"}'
 ```
 
-**Terminal 3, from the repository root:** start the Sigma detection worker.
+On Windows PowerShell, use `curl.exe` and a here-string for the request body:
 
-```bash
-cargo run --manifest-path detection/Cargo.toml
+```powershell
+$event = @'
+{"event_id":"8a73b89f-140a-4ff4-883a-3b56e13642ef","timestamp":"2026-11-09T00:00:00Z","host":{"host_id":"demo-linux-01","os":"linux","os_version":"local-demo","agent_version":"0.1.0"},"category":"process","action":"create","user":{"name":"demo-user","privilege":"standard"},"process":{"pid":48123,"name":"demo-process","path":"/usr/bin/demo-process","command_line":"demo-process --sentinelforge-demo-marker"},"raw":{"source":"manual-demo","provider":"quick-start"},"schema_version":"1.0"}
+'@
+curl.exe -i http://127.0.0.1:8080/v1/events -H "Content-Type: application/json" --data-binary $event
 ```
 
-The worker loads `.yml` and `.yaml` rules recursively from `rules/sigma`. Set `SF_RULES_DIR` to use another directory. Matching events are published to the durable `SENTINELFORGE_ALERTS` stream.
+In either shell, query the event and alert APIs after a few seconds:
+
+```sh
+curl http://127.0.0.1:8080/v1/events
+curl http://127.0.0.1:8080/v1/alerts
+```
+
+The new event should appear with `host_id` set to `demo-linux-01`, and the matching alert should include the `SentinelForge Demo Marker Process` rule. The same data appears in the dashboard. A `202 Accepted` response means JetStream accepted the event; the event and alert APIs show what has reached ClickHouse.
+
+The detection worker loads `.yml` and `.yaml` rules recursively from `rules/sigma`. Set `SF_RULES_DIR` to use another directory. Matching events are published to the durable `SENTINELFORGE_ALERTS` stream. The Compose setup configures ClickHouse as user `sentinelforge` with the development password `sentinelforge-compose-local-password`; if you override `SF_CLICKHOUSE_PASSWORD`, Compose passes that same value to ClickHouse, the gateway, and the event-store consumer.
 
 The Python UEBA worker starts with the Compose stack. It creates a durable
 consumer on `SENTINELFORGE_EVENTS`, stores its baseline in the `ueba-data`
@@ -422,7 +433,7 @@ for real environments, seed it with a trusted JSONL baseline using
 `SF_UEBA_BASELINE_SEED` before startup. The included demo data is synthetic and
 only intended to illustrate the offline evaluator.
 
-Linux sensor build and run details are in [`agent/sensors-linux/README.md`](agent/sensors-linux/README.md). Unified agent enrollment and service installation are not implemented yet.
+To stop the local services, run `docker compose -f deploy/docker-compose.yml down`. Add `-v` only if you also want to delete the local event, baseline, and queue data. Linux sensor build and run details are in [`agent/sensors-linux/README.md`](agent/sensors-linux/README.md). Unified agent enrollment and service installation are not implemented yet.
 
 **Recommended lab setup:** an isolated network with one Linux and one Windows VM as endpoints, plus a host with at least 8 GB RAM for the server stack.
 
@@ -435,8 +446,8 @@ The local gateway, event store, detection worker and UEBA worker read these deve
 | `SF_GATEWAY_ADDR` | Gateway listen address | `:8080` |
 | `SF_NATS_URL` | NATS server URL used by gateway and consumer | `nats://127.0.0.1:4222` |
 | `SF_CLICKHOUSE_URL` | ClickHouse HTTP endpoint | `http://127.0.0.1:8123` |
-| `SF_CLICKHOUSE_USER` | ClickHouse username (optional for local default setup) | `default` |
-| `SF_CLICKHOUSE_PASSWORD` | ClickHouse password (optional for local default setup) | *(empty)* |
+| `SF_CLICKHOUSE_USER` | ClickHouse username used by Compose services | `sentinelforge` |
+| `SF_CLICKHOUSE_PASSWORD` | ClickHouse password shared by Compose services; development fallback only | `sentinelforge-compose-local-password` |
 | `SF_RULES_DIR` | Directory containing Sigma YAML rules | `rules/sigma` |
 | `SF_GATEWAY_URL` | Windows sensor event-ingest endpoint | `http://127.0.0.1:8080/v1/events` |
 | `SF_MTLS_REQUIRED` | Require mutual TLS for gateway ingress and NATS clients | `false` (local development) |

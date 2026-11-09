@@ -292,7 +292,18 @@ func isLoopbackRequest(r *http.Request) bool {
 		host = strings.Trim(r.RemoteAddr, "[]")
 	}
 	address := net.ParseIP(host)
-	return address != nil && address.IsLoopback()
+	if address != nil && address.IsLoopback() {
+		return true
+	}
+	if os.Getenv("SF_TRUST_LOOPBACK_HOST_HEADER") != "true" {
+		return false
+	}
+	requestHost, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		requestHost = strings.Trim(r.Host, "[]")
+	}
+	requestAddress := net.ParseIP(requestHost)
+	return requestAddress != nil && requestAddress.IsLoopback() || strings.EqualFold(requestHost, "localhost")
 }
 
 func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {

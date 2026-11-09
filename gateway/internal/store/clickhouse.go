@@ -70,6 +70,15 @@ type eventRow struct {
 	EventJSON string `json:"event_json"`
 }
 
+type storedEventRow struct {
+	EventID   string `json:"event_id"`
+	Timestamp string `json:"timestamp"`
+	HostID    string `json:"host_id"`
+	Category  string `json:"category"`
+	Action    string `json:"action"`
+	EventJSON string `json:"event_json"`
+}
+
 // EventSummary is the searchable event envelope shown by the local dashboard.
 type EventSummary struct {
 	EventID   string          `json:"event_id"`
@@ -230,9 +239,15 @@ func (s *ClickHouseStore) InsertEvent(ctx context.Context, event []byte) error {
 		return fmt.Errorf("parse event timestamp: %w", err)
 	}
 	row.Timestamp = timestamp.UTC().Format("2006-01-02 15:04:05.999999999")
-	row.EventJSON = string(event)
-
-	body, err := json.Marshal(row)
+	storedRow := storedEventRow{
+		EventID:   row.EventID,
+		Timestamp: row.Timestamp,
+		HostID:    row.Host.HostID,
+		Category:  row.Category,
+		Action:    row.Action,
+		EventJSON: string(event),
+	}
+	body, err := json.Marshal(storedRow)
 	if err != nil {
 		return fmt.Errorf("encode ClickHouse row: %w", err)
 	}
