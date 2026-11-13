@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -123,11 +124,32 @@ func (p *JetStreamPublisher) ConsumeSubject(
 	durableName string,
 	handler func(context.Context, []byte) error,
 ) error {
+	return p.consumeSubject(ctx, subject, durableName, handler)
+}
+
+// ConsumeNewSubject creates a durable consumer that begins with messages
+// published after the consumer is first created.
+func (p *JetStreamPublisher) ConsumeNewSubject(
+	ctx context.Context,
+	subject string,
+	durableName string,
+	handler func(context.Context, []byte) error,
+) error {
+	return p.consumeSubject(ctx, subject, durableName, handler, nats.DeliverNew())
+}
+
+func (p *JetStreamPublisher) consumeSubject(
+	ctx context.Context,
+	subject string,
+	durableName string,
+	handler func(context.Context, []byte) error,
+	options ...nats.SubOpt,
+) error {
+	options = append(options, nats.ManualAck(), nats.AckWait(30*time.Second))
 	subscription, err := p.js.PullSubscribe(
 		subject,
 		durableName,
-		nats.ManualAck(),
-		nats.AckWait(30*time.Second),
+		options...,
 	)
 	if err != nil {
 		return fmt.Errorf("subscribe to JetStream: %w", err)
@@ -147,6 +169,7 @@ func (p *JetStreamPublisher) ConsumeSubject(
 
 		for _, message := range messages {
 			if err := handler(ctx, message.Data); err != nil {
+				log.Printf("processing JetStream message on %s failed; retrying in five seconds: %v", subject, err)
 				if nakErr := message.NakWithDelay(5 * time.Second); nakErr != nil {
 					return fmt.Errorf("reject failed message write: %w (handler error: %v)", nakErr, err)
 				}

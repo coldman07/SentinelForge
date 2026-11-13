@@ -129,8 +129,15 @@ development credentials, not a production certificate lifecycle.
 The Rust detection worker and Python UEBA/correlation workers accept the same
 NATS CA/client identity paths when mTLS is enabled. Compose mounts certificates
 read-only; issue a distinct certificate/key for each service and keep private
-keys out of source control. This configuration secures the listed links; it
-does not configure TLS for ClickHouse or OPA.
+keys out of source control.
+
+ClickHouse and OPA links can use HTTPS. Set `SF_CLICKHOUSE_URL` and `SF_OPA_URL`
+to their HTTPS endpoints and set `SF_CLICKHOUSE_CA_FILE` and `SF_OPA_CA_FILE`
+to the PEM CA that issued each server certificate. For mutual TLS, also provide
+each service's certificate/key pair. The Go clients verify the endpoint
+certificate, require TLS 1.3 when a custom CA is configured, and reject
+client-certificate configuration against an HTTP URL. The Compose defaults
+remain HTTP; configure TLS on ClickHouse/OPA before switching their client URLs.
 
 `go run ./cmd/update-verify keygen update-signing.key update-verification.key`
 creates an Ed25519 key pair (protect the private key). Use

@@ -27,10 +27,13 @@ func main() {
 	if clickHouseURL == "" {
 		clickHouseURL = "http://127.0.0.1:8123"
 	}
-	clickHouseStore, err := store.NewClickHouseStore(
+	clickHouseStore, err := store.NewClickHouseStoreWithTLS(
 		clickHouseURL,
 		os.Getenv("SF_CLICKHOUSE_USER"),
 		os.Getenv("SF_CLICKHOUSE_PASSWORD"),
+		os.Getenv("SF_CLICKHOUSE_CA_FILE"),
+		os.Getenv("SF_CLICKHOUSE_CERT_FILE"),
+		os.Getenv("SF_CLICKHOUSE_KEY_FILE"),
 	)
 	if err != nil {
 		log.Fatal(err)

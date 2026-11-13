@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/coldman07/SentinelForge/gateway/internal/aisoc"
 	"github.com/coldman07/SentinelForge/gateway/internal/bus"
 	"github.com/coldman07/SentinelForge/gateway/internal/store"
 )
@@ -16,8 +17,19 @@ func main() {
 	clickHouseURL := envOr("SF_CLICKHOUSE_URL", "http://127.0.0.1:8123")
 	clickHouseUser := os.Getenv("SF_CLICKHOUSE_USER")
 	clickHousePassword := os.Getenv("SF_CLICKHOUSE_PASSWORD")
+	aisocForwarder, err := aisoc.NewFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	store, err := store.NewClickHouseStore(clickHouseURL, clickHouseUser, clickHousePassword)
+	store, err := store.NewClickHouseStoreWithTLS(
+		clickHouseURL,
+		clickHouseUser,
+		clickHousePassword,
+		os.Getenv("SF_CLICKHOUSE_CA_FILE"),
+		os.Getenv("SF_CLICKHOUSE_CERT_FILE"),
+		os.Getenv("SF_CLICKHOUSE_KEY_FILE"),
+	)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,6 +57,17 @@ func main() {
 			store.InsertIncident,
 		)
 	}()
+	if aisocForwarder != nil {
+		log.Print("forwarding new SentinelForge alerts to AiSOC")
+		go func() {
+			consumerErrors <- publisher.ConsumeNewSubject(
+				ctx,
+				"sentinelforge.alerts.v1.>",
+				"AISOC_FORWARDER",
+				aisocForwarder.ForwardAlert,
+			)
+		}()
+	}
 	go func() {
 		consumerErrors <- publisher.ConsumeSubject(
 			ctx,

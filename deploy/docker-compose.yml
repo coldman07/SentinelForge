@@ -92,14 +92,20 @@ services:
     environment:
       SF_GATEWAY_ADDR: :8080
       SF_NATS_URL: nats://nats:4222
-      SF_CLICKHOUSE_URL: http://clickhouse:8123
+      SF_CLICKHOUSE_URL: ${SF_CLICKHOUSE_URL:-http://clickhouse:8123}
       SF_CLICKHOUSE_USER: ${SF_CLICKHOUSE_USER:-sentinelforge}
       SF_CLICKHOUSE_PASSWORD: ${SF_CLICKHOUSE_PASSWORD:-sentinelforge-compose-local-password}
+      SF_CLICKHOUSE_CA_FILE: ${SF_CLICKHOUSE_CA_FILE:-}
+      SF_CLICKHOUSE_CERT_FILE: ${SF_CLICKHOUSE_CERT_FILE:-}
+      SF_CLICKHOUSE_KEY_FILE: ${SF_CLICKHOUSE_KEY_FILE:-}
       SF_ASSISTANT_URL: http://assistant:8090
       SF_ASSISTANT_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
       SF_INTERNAL_API_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
       SF_TRUST_LOOPBACK_HOST_HEADER: "true"
-      SF_OPA_URL: http://opa:8181
+      SF_OPA_URL: ${SF_OPA_URL:-http://opa:8181}
+      SF_OPA_CA_FILE: ${SF_OPA_CA_FILE:-}
+      SF_OPA_CERT_FILE: ${SF_OPA_CERT_FILE:-}
+      SF_OPA_KEY_FILE: ${SF_OPA_KEY_FILE:-}
       SF_DETECTION_BIN: /usr/local/bin/sentinelforge-detection
       SF_CONTROL_STATE_PATH: /data/control-plane.json
       SF_CONTROL_TOKENS_JSON: ${SF_CONTROL_TOKENS_JSON:-}
@@ -132,15 +138,24 @@ services:
     entrypoint: ["/usr/local/bin/event-store"]
     environment:
       SF_NATS_URL: nats://nats:4222
-      SF_CLICKHOUSE_URL: http://clickhouse:8123
+      SF_CLICKHOUSE_URL: ${SF_CLICKHOUSE_URL:-http://clickhouse:8123}
       SF_CLICKHOUSE_USER: ${SF_CLICKHOUSE_USER:-sentinelforge}
       SF_CLICKHOUSE_PASSWORD: ${SF_CLICKHOUSE_PASSWORD:-sentinelforge-compose-local-password}
+      SF_CLICKHOUSE_CA_FILE: ${SF_CLICKHOUSE_CA_FILE:-}
+      SF_CLICKHOUSE_CERT_FILE: ${SF_CLICKHOUSE_CERT_FILE:-}
+      SF_CLICKHOUSE_KEY_FILE: ${SF_CLICKHOUSE_KEY_FILE:-}
+      SF_AISOC_INGEST_URL: ${SF_AISOC_INGEST_URL:-}
+      SF_AISOC_INGEST_TOKEN: ${SF_AISOC_INGEST_TOKEN:-}
+      SF_AISOC_CONNECTOR_ID: ${SF_AISOC_CONNECTOR_ID:-sentinelforge}
+      SF_AISOC_CONNECTOR_TYPE: ${SF_AISOC_CONNECTOR_TYPE:-sentinelforge}
       SF_MTLS_REQUIRED: ${SF_MTLS_REQUIRED:-false}
       SF_NATS_CA_FILE: /run/sf-certs/ca.crt
       SF_NATS_CERT_FILE: /run/sf-certs/eventstore-nats.crt
       SF_NATS_KEY_FILE: /run/sf-certs/eventstore-nats.key
     volumes:
       - ./certs:/run/sf-certs:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       nats:
         condition: service_healthy

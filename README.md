@@ -425,6 +425,21 @@ The new event should appear with `host_id` set to `demo-linux-01`, and the match
 
 The detection worker loads `.yml` and `.yaml` rules recursively from `rules/sigma`. Set `SF_RULES_DIR` to use another directory. Matching events are published to the durable `SENTINELFORGE_ALERTS` stream. The Compose setup configures ClickHouse as user `sentinelforge` with the development password `sentinelforge-compose-local-password`; if you override `SF_CLICKHOUSE_PASSWORD`, Compose passes that same value to ClickHouse, the gateway, and the event-store consumer.
 
+### Forward alerts to AiSOC
+
+SentinelForge can forward each **new Sigma alert** to AiSOC's authenticated `POST /v1/ingest/batch` endpoint. AiSOC receives it as a `sentinelforge` connector event, including the matched rule metadata and source event evidence. AiSOC then applies its own normalization, detection, correlation, and triage. This bridge needs an AiSOC ingest token (create one in AiSOC with `make ingest-token`); it does not require a hosted LLM API key. See AiSOC's [ingest API example](https://github.com/beenuar/AiSOC#connect-real-data).
+
+Set these variables in the shell where you run Compose, using AiSOC's actual published ingest URL and a token scoped to the intended tenant:
+
+```powershell
+$env:SF_AISOC_INGEST_URL = 'http://host.docker.internal:8081/v1/ingest/batch'
+$env:SF_AISOC_INGEST_TOKEN = '<token from AiSOC make ingest-token>'
+$env:SF_AISOC_CONNECTOR_ID = 'sentinelforge-prod'
+docker compose -f deploy/docker-compose.yml up -d --build event-store
+```
+
+For Bash, use `export SF_AISOC_INGEST_URL=...` and `export SF_AISOC_INGEST_TOKEN=...` before the same Compose command. The defaults are connector ID and type `sentinelforge`, which AiSOC treats as a generic source unless you configure a connector profile. SentinelForge maps its levels to AiSOC's `info`, `low`, `medium`, and `high` ladder; the original Sigma level and rule metadata remain in the attached evidence. The durable forwarder starts from alerts created after it is first enabled; existing SentinelForge alerts are not replayed. If AiSOC is unavailable or rejects a request, the forwarder retries the alert and keeps local ClickHouse storage independent. The forwarded event contains endpoint, user, process, and rule evidence, so enable this only when that data is appropriate to send to your AiSOC deployment. On Linux Docker hosts, Compose maps `host.docker.internal` to the host gateway for reaching an AiSOC service published on the host.
+
 The Python UEBA worker starts with the Compose stack. It creates a durable
 consumer on `SENTINELFORGE_EVENTS`, stores its baseline in the `ueba-data`
 volume, and publishes anomalous events to the same alert stream. Without a
@@ -448,6 +463,10 @@ The local gateway, event store, detection worker and UEBA worker read these deve
 | `SF_CLICKHOUSE_URL` | ClickHouse HTTP endpoint | `http://127.0.0.1:8123` |
 | `SF_CLICKHOUSE_USER` | ClickHouse username used by Compose services | `sentinelforge` |
 | `SF_CLICKHOUSE_PASSWORD` | ClickHouse password shared by Compose services; development fallback only | `sentinelforge-compose-local-password` |
+| `SF_CLICKHOUSE_CA_FILE` / `SF_OPA_CA_FILE` | PEM trust roots for HTTPS ClickHouse and OPA endpoints | *(unset)* |
+| `SF_CLICKHOUSE_CERT_FILE` / `SF_CLICKHOUSE_KEY_FILE`, `SF_OPA_CERT_FILE` / `SF_OPA_KEY_FILE` | Optional client identity pairs for mutual TLS to ClickHouse or OPA | *(unset)* |
+| `SF_AISOC_INGEST_URL` / `SF_AISOC_INGEST_TOKEN` | Optional AiSOC batch-ingest endpoint and tenant-scoped bearer token; both are required to enable forwarding | *(unset)* |
+| `SF_AISOC_CONNECTOR_ID` / `SF_AISOC_CONNECTOR_TYPE` | Connector identity used for forwarded alerts | `sentinelforge` / `sentinelforge` |
 | `SF_RULES_DIR` | Directory containing Sigma YAML rules | `rules/sigma` |
 | `SF_GATEWAY_URL` | Windows sensor event-ingest endpoint | `http://127.0.0.1:8080/v1/events` |
 | `SF_MTLS_REQUIRED` | Require mutual TLS for gateway ingress and NATS clients | `false` (local development) |
@@ -475,6 +494,8 @@ The local gateway, event store, detection worker and UEBA worker read these deve
 | `SF_RULE_SIGNING_KEY` | Secret of at least 32 bytes used to HMAC-sign approved rule versions | *(unset; approvals disabled)* |
 
 Response-mode and agent-governor settings remain planned. Assistant settings are documented in `assistant/README.md`.
+
+ClickHouse and OPA clients accept `https://` endpoints with system roots, or a custom PEM CA using the variables above. When client certificates are set, the CA and certificate/key pair must be valid and the URL must use HTTPS; invalid TLS configuration fails closed. The default Compose services still use their local HTTP endpoints. Enable TLS on your ClickHouse/OPA servers and set the corresponding `SF_*_URL` and CA variables before enabling TLS for those links.
 
 **Never commit secrets.** Use environment files excluded via `.gitignore`.
 

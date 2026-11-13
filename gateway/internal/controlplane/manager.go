@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coldman07/SentinelForge/gateway/internal/transporttls"
 )
 
 const (
@@ -100,15 +103,16 @@ type controlState struct {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	state      controlState
-	statePath  string
-	validator  string
-	opaURL     string
-	signingKey []byte
-	tokens     map[string]tokenRecord
-	client     *http.Client
-	loadErr    error
+	mu           sync.RWMutex
+	state        controlState
+	statePath    string
+	validator    string
+	opaURL       string
+	signingKey   []byte
+	tokens       map[string]tokenRecord
+	client       *http.Client
+	loadErr      error
+	opaConfigErr error
 }
 
 func NewFromEnv() *Manager {
@@ -119,14 +123,17 @@ func NewFromEnv() *Manager {
 			validator += ".exe"
 		}
 	}
+	opaURL := strings.TrimRight(envOr("SF_OPA_URL", "http://127.0.0.1:8181"), "/")
+	opaClient, opaConfigErr := newOPAHTTPClient(opaURL)
 	manager := &Manager{
-		state:      newState(),
-		statePath:  statePath,
-		validator:  validator,
-		opaURL:     strings.TrimRight(envOr("SF_OPA_URL", "http://127.0.0.1:8181"), "/"),
-		signingKey: []byte(os.Getenv("SF_RULE_SIGNING_KEY")),
-		tokens:     loadTokens(os.Getenv("SF_CONTROL_TOKENS_JSON")),
-		client:     &http.Client{Timeout: 5 * time.Second},
+		state:        newState(),
+		statePath:    statePath,
+		validator:    validator,
+		opaURL:       opaURL,
+		signingKey:   []byte(os.Getenv("SF_RULE_SIGNING_KEY")),
+		tokens:       loadTokens(os.Getenv("SF_CONTROL_TOKENS_JSON")),
+		client:       opaClient,
+		opaConfigErr: opaConfigErr,
 	}
 	manager.loadErr = manager.load()
 	return manager
@@ -572,6 +579,9 @@ func (d PolicyDecision) AsMap() map[string]any {
 }
 
 func (m *Manager) evaluateResponsePolicy(ctx context.Context, actor Actor, action, target, justification string, approval *ResponseApproval) (PolicyDecision, error) {
+	if m.opaConfigErr != nil {
+		return PolicyDecision{}, fmt.Errorf("configure OPA TLS: %w", m.opaConfigErr)
+	}
 	input := map[string]any{
 		"action": action, "target": target, "justification": justification,
 		"actor": actor,
@@ -604,6 +614,28 @@ func (m *Manager) evaluateResponsePolicy(ctx context.Context, actor Actor, actio
 		return PolicyDecision{}, err
 	}
 	return payload.Result, nil
+}
+
+func newOPAHTTPClient(endpoint string) (*http.Client, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("invalid OPA URL %q", endpoint)
+	}
+	tlsConfig, err := transporttls.ClientConfig(
+		os.Getenv("SF_OPA_CA_FILE"),
+		os.Getenv("SF_OPA_CERT_FILE"),
+		os.Getenv("SF_OPA_KEY_FILE"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("OPA TLS credentials require an https:// endpoint")
+	}
+	return &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: transporttls.HTTPTransport(tlsConfig),
+	}, nil
 }
 
 func (m *Manager) signVersion(ruleID string, number int, title, source string, actor Actor, candidate string, rollback int) RuleVersion {

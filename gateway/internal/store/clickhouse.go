@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/coldman07/SentinelForge/gateway/internal/transporttls"
 )
 
 const schema = `CREATE TABLE IF NOT EXISTS sentinelforge.events
@@ -109,15 +111,32 @@ type IncidentSummary struct {
 }
 
 func NewClickHouseStore(endpoint, username, password string) (*ClickHouseStore, error) {
+	return NewClickHouseStoreWithTLS(endpoint, username, password, "", "", "")
+}
+
+// NewClickHouseStoreWithTLS creates a ClickHouse client using an optional
+// trusted CA and client certificate for HTTPS or mutual-TLS deployments.
+func NewClickHouseStoreWithTLS(endpoint, username, password, caFile, certFile, keyFile string) (*ClickHouseStore, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid ClickHouse endpoint %q", endpoint)
 	}
+	tlsConfig, err := transporttls.ClientConfig(caFile, certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("configure ClickHouse TLS: %w", err)
+	}
+	if tlsConfig != nil && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("ClickHouse TLS credentials require an https:// endpoint")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("unsupported ClickHouse URL scheme %q", parsed.Scheme)
+	}
+	transport := transporttls.HTTPTransport(tlsConfig)
 	return &ClickHouseStore{
 		endpoint: parsed,
 		username: username,
 		password: password,
-		client:   &http.Client{Timeout: 10 * time.Second},
+		client:   &http.Client{Timeout: 10 * time.Second, Transport: transport},
 	}, nil
 }
 
