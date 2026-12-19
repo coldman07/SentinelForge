@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coldman07/SentinelForge/gateway/internal/ingest"
+	"github.com/coldman07/SentinelForge/gateway/internal/transporttls"
 	"github.com/nats-io/nats.go"
 )
 
@@ -39,7 +41,11 @@ func Connect(url string) (*JetStreamPublisher, *nats.Conn, error) {
 		if caFile == "" || certFile == "" || keyFile == "" {
 			return nil, nil, fmt.Errorf("SF_MTLS_REQUIRED needs SF_NATS_CA_FILE, SF_NATS_CERT_FILE, and SF_NATS_KEY_FILE")
 		}
-		options = append(options, nats.RootCAs(caFile), nats.ClientCert(certFile, keyFile))
+		config, err := transporttls.ClientConfig(caFile, certFile, keyFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		options = append(options, nats.Secure(config))
 		if strings.HasPrefix(url, "nats://") {
 			url = "tls://" + strings.TrimPrefix(url, "nats://")
 		}
@@ -92,6 +98,11 @@ func Connect(url string) (*JetStreamPublisher, *nats.Conn, error) {
 	return &JetStreamPublisher{js: js}, conn, nil
 }
 
+func (p *JetStreamPublisher) Ready(ctx context.Context) error {
+	_, err := p.js.ConsumerInfo(eventStreamName, "EVENT_STORE", nats.Context(ctx))
+	return err
+}
+
 func (p *JetStreamPublisher) Publish(event ingest.Event) error {
 	body, err := json.Marshal(event)
 	if err != nil {
@@ -100,20 +111,21 @@ func (p *JetStreamPublisher) Publish(event ingest.Event) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := p.js.Publish(eventSubjectRoot+"."+event.Category, body, nats.Context(ctx)); err != nil {
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(event.Host.HostID+"\x00"+event.EventID)))
+	if _, err := p.js.Publish(eventSubjectRoot+"."+event.Category, body, nats.Context(ctx), nats.MsgId(id)); err != nil {
 		return fmt.Errorf("publish event: %w", err)
 	}
 	return nil
 }
 
-// Consume delivers stream events to handler. A message is acknowledged only
-// after handler succeeds; failed writes are retried after a short delay.
-func (p *JetStreamPublisher) Consume(
+// ConsumeEvents groups bursts into one ClickHouse insert. Keep the byte bound
+// independent of the message count for unusually large process records.
+func (p *JetStreamPublisher) ConsumeEvents(
 	ctx context.Context,
 	durableName string,
-	handler func(context.Context, []byte) error,
+	handler func(context.Context, [][]byte) error,
 ) error {
-	return p.ConsumeSubject(ctx, eventSubjectRoot+".>", durableName, handler)
+	return p.consumeBatches(ctx, eventSubjectRoot+".>", durableName, 256, handler)
 }
 
 // ConsumeSubject delivers a durable subject to handler. Messages are
@@ -145,6 +157,18 @@ func (p *JetStreamPublisher) consumeSubject(
 	handler func(context.Context, []byte) error,
 	options ...nats.SubOpt,
 ) error {
+	return p.consumeBatches(ctx, subject, durableName, 1, func(ctx context.Context, batch [][]byte) error {
+		return handler(ctx, batch[0])
+	}, options...)
+}
+
+func (p *JetStreamPublisher) consumeBatches(
+	ctx context.Context,
+	subject, durableName string,
+	size int,
+	handler func(context.Context, [][]byte) error,
+	options ...nats.SubOpt,
+) error {
 	options = append(options, nats.ManualAck(), nats.AckWait(30*time.Second))
 	subscription, err := p.js.PullSubscribe(
 		subject,
@@ -155,8 +179,12 @@ func (p *JetStreamPublisher) consumeSubject(
 		return fmt.Errorf("subscribe to JetStream: %w", err)
 	}
 
+	fetchOpts := []nats.PullOpt{nats.MaxWait(time.Second)}
+	if size > 1 {
+		fetchOpts = []nats.PullOpt{nats.MaxWait(250 * time.Millisecond), nats.PullMaxBytes(4 << 20)}
+	}
 	for ctx.Err() == nil {
-		messages, err := subscription.Fetch(1, nats.MaxWait(time.Second))
+		messages, err := subscription.Fetch(size, fetchOpts...)
 		if errors.Is(err, nats.ErrTimeout) {
 			continue
 		}
@@ -167,11 +195,21 @@ func (p *JetStreamPublisher) consumeSubject(
 			return fmt.Errorf("fetch JetStream message: %w", err)
 		}
 
+		if len(messages) == 0 {
+			continue
+		}
+		payloads := make([][]byte, len(messages))
+		for i, message := range messages {
+			payloads[i] = message.Data
+		}
+		writeErr := handler(ctx, payloads)
+		if writeErr != nil {
+			log.Printf("processing %d messages on %s failed; retrying in five seconds: %v", len(messages), subject, writeErr)
+		}
 		for _, message := range messages {
-			if err := handler(ctx, message.Data); err != nil {
-				log.Printf("processing JetStream message on %s failed; retrying in five seconds: %v", subject, err)
+			if writeErr != nil {
 				if nakErr := message.NakWithDelay(5 * time.Second); nakErr != nil {
-					return fmt.Errorf("reject failed message write: %w (handler error: %v)", nakErr, err)
+					return fmt.Errorf("reject failed message write: %w (handler error: %v)", nakErr, writeErr)
 				}
 				continue
 			}

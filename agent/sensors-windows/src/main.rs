@@ -6,6 +6,10 @@ mod windows_auth;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        sentinelforge_delivery::check(&std::env::var("COMPUTERNAME")?)?;
+        return Ok(());
+    }
     if !std::env::args().any(|argument| argument == "--service") {
         return windows_sensor::run();
     }

@@ -11,5 +11,10 @@
 !gateway/internal/dashboard/dist/**
 data
 deploy/certs
+release
+**/*.key
+**/*.pem
+**/*.pfx
+**/*.db*
 .env
 .env.*

@@ -2,7 +2,13 @@ use std::{
     collections::HashMap,
     convert::TryFrom,
     mem::size_of,
-    ptr, thread,
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TrySendError,
+    },
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +21,42 @@ use sentinelforge_agent_core::{
 use sentinelforge_process_common::{FileOperationEvent, NetworkConnectEvent, ProcessExecEvent};
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        sentinelforge_delivery::check(&host_identity()?.host_id)?;
+        return Ok(());
+    }
+    anyhow::ensure!(
+        cfg!(target_arch = "x86_64"),
+        "unsupported syscall tracepoint layout"
+    );
+    let running = Arc::new(AtomicBool::new(true));
+    let signal = running.clone();
+    ctrlc::set_handler(move || signal.store(false, Ordering::Release))?;
+    let delivery = match std::env::var("SF_GATEWAY_URL") {
+        Ok(url) => Some(sentinelforge_delivery::start(&url, running.clone())?),
+        Err(std::env::VarError::NotPresent) if std::env::var_os("SF_MTLS_REQUIRED").is_none() => {
+            None
+        }
+        _ => anyhow::bail!("set SF_GATEWAY_URL for gateway delivery"),
+    };
+    let mut dropped = 0u64;
+    let mut emit = |json: String| -> anyhow::Result<()> {
+        if let Some((sender, _)) = &delivery {
+            match sender.try_send(json) {
+                Ok(()) => {}
+                Err(TrySendError::Disconnected(_)) => anyhow::bail!("gateway publisher stopped"),
+                Err(TrySendError::Full(_)) => {
+                    dropped += 1;
+                    if dropped.is_power_of_two() {
+                        eprintln!("gateway queue full; dropped {dropped} observations");
+                    }
+                }
+            }
+        } else {
+            println!("{json}");
+        }
+        Ok(())
+    };
     let agent_pid = std::process::id();
     let mut ebpf = Ebpf::load(aya::include_bytes_aligned!(concat!(
         env!("OUT_DIR"),
@@ -197,6 +239,9 @@ fn main() -> anyhow::Result<()> {
     let mut network_events =
         RingBuf::try_from(network_map).context("open NETWORK_EVENTS ring buffer")?;
     let host = host_identity()?;
+    if let Some((sender, _)) = &delivery {
+        sender.ready(&host.host_id, &host.agent_version);
+    }
     let mut user_cache = HashMap::new();
     let mut descriptor_paths: HashMap<(u32, i32), String> = HashMap::new();
     eprintln!(
@@ -209,8 +254,12 @@ fn main() -> anyhow::Result<()> {
         }
     );
 
-    loop {
-        while let Some(item) = events.next() {
+    while running.load(Ordering::Acquire) {
+        if let Some((_, worker)) = &delivery {
+            anyhow::ensure!(!worker.is_finished(), "telemetry delivery worker stopped");
+        }
+        for _ in 0..4096 {
+            let Some(item) = events.next() else { break };
             if item.len() != size_of::<ProcessExecEvent>() {
                 eprintln!(
                     "discarding process observation with unexpected size {}",
@@ -235,10 +284,15 @@ fn main() -> anyhow::Result<()> {
                 user_for_uid(event.uid, &mut user_cache),
                 filename,
             );
-            process_event.validate().context("validate process event")?;
-            println!("{}", process_event.to_json()?);
+            if process_event.validate().is_ok() {
+                emit(process_event.to_json()?)?;
+            }
         }
-        while let Some(item) = file_events.next() {
+        // A busy file trace must yield to the process and network rings.
+        for _ in 0..4096 {
+            let Some(item) = file_events.next() else {
+                break;
+            };
             if item.len() != size_of::<FileOperationEvent>() {
                 eprintln!(
                     "discarding file observation with unexpected size {}",
@@ -273,6 +327,9 @@ fn main() -> anyhow::Result<()> {
                 )
             };
             if matches!(observation.syscall, 1 | 2) && observation.fd >= 0 {
+                if descriptor_paths.len() >= 65_536 {
+                    descriptor_paths.clear();
+                }
                 descriptor_paths.insert(descriptor, path.clone());
             }
             let (seconds, nanoseconds) = wall_clock()?;
@@ -294,10 +351,14 @@ fn main() -> anyhow::Result<()> {
                 },
             );
             file_event.file.process = process_reference(observation.pid);
-            file_event.validate().context("validate file event")?;
-            println!("{}", file_event.to_json()?);
+            if file_event.validate().is_ok() {
+                emit(file_event.to_json()?)?;
+            }
         }
-        while let Some(item) = network_events.next() {
+        for _ in 0..4096 {
+            let Some(item) = network_events.next() else {
+                break;
+            };
             if item.len() != size_of::<NetworkConnectEvent>() {
                 eprintln!(
                     "discarding network observation with unexpected size {}",
@@ -326,11 +387,20 @@ fn main() -> anyhow::Result<()> {
                 remote_port,
             );
             network_event.network.process = process_reference(observation.pid);
-            network_event.validate().context("validate network event")?;
-            println!("{}", network_event.to_json()?);
+            if network_event.validate().is_ok() {
+                emit(network_event.to_json()?)?;
+            }
         }
         thread::sleep(Duration::from_millis(10));
     }
+    drop(ebpf);
+    if let Some((sender, worker)) = delivery {
+        drop(sender);
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("telemetry worker failed"))?;
+    }
+    Ok(())
 }
 
 fn attach_openat2(ebpf: &mut Ebpf) -> anyhow::Result<bool> {

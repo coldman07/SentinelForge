@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,13 +15,13 @@ var categories = map[string]bool{
 }
 
 func (e Event) Validate() error {
-	if strings.TrimSpace(e.EventID) == "" {
+	if strings.TrimSpace(e.EventID) == "" || len(e.EventID) > 256 {
 		return errors.New("event_id is required")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, e.Timestamp); err != nil {
 		return errors.New("timestamp must be RFC3339")
 	}
-	if e.Host.HostID == "" || e.Host.OS == "" || e.Host.AgentVersion == "" {
+	if strings.TrimSpace(e.Host.HostID) == "" || len(e.Host.HostID) > 256 || e.Host.OS == "" || e.Host.AgentVersion == "" {
 		return errors.New("host.host_id, host.os, and host.agent_version are required")
 	}
 	if !categories[e.Category] {
@@ -32,21 +34,17 @@ func (e Event) Validate() error {
 		return errors.New("schema_version must be 1.0")
 	}
 
-	details := map[string]bool{
-		"process":        len(e.Process) != 0,
-		"authentication": len(e.Authentication) != 0,
-		"file":           len(e.File) != 0,
-		"service":        len(e.Service) != 0,
-		"persistence":    len(e.Persistence) != 0,
-		"network":        len(e.Network) != 0,
+	details := map[string]json.RawMessage{
+		"process": e.Process, "authentication": e.Authentication, "file": e.File,
+		"service": e.Service, "persistence": e.Persistence, "network": e.Network,
 	}
 	count := 0
-	for _, present := range details {
-		if present {
+	for _, value := range details {
+		if len(value) != 0 {
 			count++
 		}
 	}
-	if count != 1 || !details[e.Category] {
+	if count != 1 || !bytes.HasPrefix(bytes.TrimSpace(details[e.Category]), []byte("{")) {
 		return errors.New("exactly one details object matching category is required")
 	}
 	return nil

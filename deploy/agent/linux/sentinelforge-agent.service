@@ -1,0 +1,31 @@
+[Unit]
+Description=SentinelForge Linux eBPF endpoint sensor
+After=network-online.target
+Wants=network-online.target
+ConditionArchitecture=x86-64
+
+[Service]
+Type=exec
+StateDirectory=sentinelforge-agent
+StateDirectoryMode=0700
+Environment=SF_SPOOL_PATH=/var/lib/sentinelforge-agent/outbox.db
+EnvironmentFile=/etc/sentinelforge-agent/sensor.env
+Environment=SF_MTLS_REQUIRED=true
+Environment=SF_GATEWAY_CA_FILE=/etc/sentinelforge-agent/ca.crt
+Environment=SF_GATEWAY_CERT_FILE=/etc/sentinelforge-agent/agent.crt
+Environment=SF_GATEWAY_KEY_FILE=/etc/sentinelforge-agent/agent.key
+ExecStart=/usr/local/sbin/sentinelforge-agent
+Restart=on-failure
+RestartSec=10
+LimitMEMLOCK=infinity
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

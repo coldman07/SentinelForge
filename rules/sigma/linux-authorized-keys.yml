@@ -1,0 +1,19 @@
+title: SSH authorized keys modified
+id: 2c783ca2-01ed-4a49-8523-026b87b01003
+status: test
+description: Review successful changes to SSH login keys against authorized provisioning activity.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    action:
+      - write
+      - truncate
+      - rename_to
+      - delete
+    TargetFilename|endswith: '/.ssh/authorized_keys'
+  condition: selection
+level: medium
+tags:
+  - attack.t1098.004

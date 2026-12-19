@@ -12,7 +12,7 @@ sentinelforge-agent-core = { path = "../core" }
 ctrlc = "3"
 ferrisetw = "1.2"
 getrandom = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+sentinelforge-delivery = { path = "../delivery" }
 serde_json = "1"
 windows = { version = "0.57", features = ["Win32_Foundation", "Win32_System_EventLog"] }
 windows-service = "0.7"

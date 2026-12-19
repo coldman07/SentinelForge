@@ -1,19 +1,21 @@
 use ferrisetw::{
     EventRecord,
-    parser::Parser,
+    parser::{Parser, Pointer},
     provider::{
         Provider,
-        kernel_providers::{FILE_IO_PROVIDER, KernelProvider, TCP_IP_PROVIDER},
+        kernel_providers::{
+            DISK_FILE_IO_PROVIDER, FILE_INIT_IO_PROVIDER, FILE_IO_PROVIDER, KernelProvider,
+            TCP_IP_PROVIDER,
+        },
     },
     schema_locator::SchemaLocator,
     trace::{KernelTrace, UserTrace},
 };
-use reqwest::{Certificate, Identity, blocking::Client};
 use sentinelforge_agent_core::{
     FileDetails, FileEvent, Host, NetworkConnect, NetworkDetails, ProcessReference, ProcessStart,
     RawSource, SCHEMA_VERSION, format_timestamp, uuid_v4_from_random,
 };
-use std::path::PathBuf;
+use sentinelforge_delivery::EventSender;
 use std::{
     collections::HashMap,
     env,
@@ -24,7 +26,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::TrySendError,
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -52,14 +54,8 @@ const PROVIDER_NAME: &str = "Microsoft-Windows-Kernel-Process";
 const FILE_PROVIDER_NAME: &str = "Windows-Kernel-FileIo";
 const NETWORK_PROVIDER_NAME: &str = "Windows-Kernel-TcpIp";
 const UDP_PROVIDER_NAME: &str = "Windows-Kernel-UdpIp";
-const EVENT_QUEUE_CAPACITY: usize = 4096;
 
 static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
-
-struct GatewayClient {
-    client: Client,
-    endpoint: String,
-}
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     let running = Arc::new(AtomicBool::new(true));
@@ -81,32 +77,29 @@ where
 {
     HOST.set(host_identity())
         .map_err(|_| "Windows sensor host identity was initialized more than once")?;
-    let gateway = GatewayClient {
-        client: gateway_client()?,
-        endpoint: env::var("SF_GATEWAY_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8080/v1/events".into()),
-    };
-    let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
-    let publisher = thread::Builder::new()
-        .name("sentinelforge-gateway-publisher".into())
-        .spawn(move || publish_events(event_receiver, gateway))?;
+    let url =
+        env::var("SF_GATEWAY_URL").unwrap_or_else(|_| sentinelforge_delivery::LOCAL_URL.into());
+    let (event_sender, publisher) = sentinelforge_delivery::start(&url, running.clone())?;
 
     let file_event_sender = event_sender.clone();
-    let file_paths = Arc::new(Mutex::new(HashMap::<u32, String>::new()));
+    let file_paths = Arc::new(Mutex::new(HashMap::<usize, String>::new()));
     let callback_file_paths = file_paths.clone();
     let process_paths = Arc::new(Mutex::new(HashMap::<u32, String>::new()));
     let file_process_paths = process_paths.clone();
-    let file_provider = Provider::kernel(&FILE_IO_PROVIDER)
-        .add_callback(move |record, schema_locator| {
-            file_callback(
-                record,
-                schema_locator,
-                &file_event_sender,
-                &callback_file_paths,
-                &file_process_paths,
-            )
-        })
-        .build();
+    let file_provider = Provider::kernel(&KernelProvider::new(
+        FILE_IO_PROVIDER.guid,
+        FILE_IO_PROVIDER.flags | FILE_INIT_IO_PROVIDER.flags | DISK_FILE_IO_PROVIDER.flags,
+    ))
+    .add_callback(move |record, schema_locator| {
+        file_callback(
+            record,
+            schema_locator,
+            &file_event_sender,
+            &callback_file_paths,
+            &file_process_paths,
+        )
+    })
+    .build();
     let network_event_sender = event_sender.clone();
     let network_process_paths = process_paths.clone();
     let network_provider = Provider::kernel(&TCP_IP_PROVIDER)
@@ -135,21 +128,13 @@ where
             )
         })
         .build();
-    let mut file_trace = match KernelTrace::new()
+    let file_trace = KernelTrace::new()
         .named(String::from("SentinelForgeWindowsKernel"))
         .enable(file_provider)
         .enable(network_provider)
         .enable(udp_provider)
         .start_and_process()
-    {
-        Ok(trace) => Some(trace),
-        Err(error) => {
-            eprintln!(
-                "could not start Windows file/network ETW trace; continuing with process telemetry: {error:?}"
-            );
-            None
-        }
-    };
+        .map_err(|error| format!("start Windows kernel file/network trace: {error:?}"))?;
 
     // Kernel process starts need the Process keyword and an elevated trace session.
     let process_event_sender = event_sender.clone();
@@ -177,18 +162,22 @@ where
         HOST.get().expect("host identity was initialized").clone(),
         running.clone(),
     );
+    let host = HOST.get().unwrap();
+    event_sender.ready(&host.host_id, &host.agent_version);
     on_ready();
     while running.load(Ordering::SeqCst) {
+        if publisher.is_finished() {
+            running.store(false, Ordering::Release);
+            return Err("telemetry delivery worker stopped".into());
+        }
         thread::sleep(Duration::from_millis(250));
     }
     trace
         .stop()
         .map_err(|error| format!("stop Windows process ETW trace: {error:?}"))?;
-    if let Some(trace) = file_trace.take() {
-        trace
-            .stop()
-            .map_err(|error| format!("stop Windows file ETW trace: {error:?}"))?;
-    }
+    file_trace
+        .stop()
+        .map_err(|error| format!("stop Windows kernel trace: {error:?}"))?;
     authentication_listener
         .join()
         .map_err(|_| io::Error::other("Windows authentication listener panicked"))?;
@@ -199,41 +188,10 @@ where
     Ok(())
 }
 
-fn gateway_client() -> Result<Client, Box<dyn Error>> {
-    let required =
-        env::var("SF_MTLS_REQUIRED").is_ok_and(|value| value.eq_ignore_ascii_case("true"));
-    let endpoint =
-        env::var("SF_GATEWAY_URL").unwrap_or_else(|_| "http://127.0.0.1:8080/v1/events".into());
-    let ca_file = env::var_os("SF_GATEWAY_CA_FILE").map(PathBuf::from);
-    let cert_file = env::var_os("SF_GATEWAY_CERT_FILE").map(PathBuf::from);
-    let key_file = env::var_os("SF_GATEWAY_KEY_FILE").map(PathBuf::from);
-    if required && (ca_file.is_none() || cert_file.is_none() || key_file.is_none()) {
-        return Err("SF_MTLS_REQUIRED needs SF_GATEWAY_CA_FILE, SF_GATEWAY_CERT_FILE, and SF_GATEWAY_KEY_FILE".into());
-    }
-    if required && !endpoint.starts_with("https://") {
-        return Err("SF_MTLS_REQUIRED requires an https:// SF_GATEWAY_URL".into());
-    }
-    let mut builder = Client::builder().timeout(Duration::from_secs(5));
-    if let Some(path) = ca_file {
-        builder = builder.add_root_certificate(Certificate::from_pem(&std::fs::read(path)?)?);
-    }
-    match (cert_file, key_file) {
-        (Some(cert), Some(key)) => {
-            let mut identity = std::fs::read(cert)?;
-            identity.extend_from_slice(b"\n");
-            identity.extend_from_slice(&std::fs::read(key)?);
-            builder = builder.identity(Identity::from_pem(&identity)?);
-        }
-        (None, None) => {}
-        _ => return Err("both SF_GATEWAY_CERT_FILE and SF_GATEWAY_KEY_FILE are required".into()),
-    }
-    Ok(builder.build()?)
-}
-
 fn process_callback(
     record: &EventRecord,
     schema_locator: &SchemaLocator,
-    event_sender: &SyncSender<String>,
+    event_sender: &EventSender,
     process_paths: &Arc<Mutex<HashMap<u32, String>>>,
 ) {
     if record.event_id() != PROCESS_START_EVENT_ID {
@@ -319,35 +277,53 @@ fn process_callback(
 fn file_callback(
     record: &EventRecord,
     schema_locator: &SchemaLocator,
-    event_sender: &SyncSender<String>,
-    file_paths: &Arc<Mutex<HashMap<u32, String>>>,
+    event_sender: &EventSender,
+    file_paths: &Arc<Mutex<HashMap<usize, String>>>,
     process_paths: &Arc<Mutex<HashMap<u32, String>>>,
 ) {
-    let event_id = record.event_id();
+    // Classic kernel events identify the operation by opcode, unlike the
+    // manifest-based Kernel-Process provider above.
+    let event_id = u16::from(record.opcode());
+    if record.process_id() == std::process::id()
+        || !matches!(
+            event_id,
+            FILE_CREATE_EVENT_ID
+                | FILE_DELETE_EVENT_ID
+                | FILE_CLOSE_EVENT_ID
+                | FILE_WRITE_EVENT_ID
+                | 64
+        )
+    {
+        return;
+    }
     let Ok(schema) = schema_locator.event_schema(record) else {
         return;
     };
     let parser = Parser::create(record, &schema);
     if event_id == FILE_CLOSE_EVENT_ID {
-        if let Ok(object) = parser.try_parse::<u32>("FileObject")
+        if let Ok(object) = parser.try_parse::<Pointer>("FileObject")
             && let Ok(mut paths) = file_paths.lock()
         {
-            paths.remove(&object);
+            paths.remove(&*object);
         }
         return;
     }
     let (action, path, bytes_written) = match event_id {
-        FILE_CREATE_EVENT_ID | FILE_DELETE_EVENT_ID => {
+        FILE_CREATE_EVENT_ID | FILE_DELETE_EVENT_ID | 64 => {
             let action = if event_id == FILE_CREATE_EVENT_ID {
                 "create"
             } else {
                 "delete"
             };
-            let Ok(path) = parser.try_parse::<String>("FileName") else {
+            let Ok(path) = parser.try_parse::<String>(if event_id == 64 {
+                "OpenPath"
+            } else {
+                "FileName"
+            }) else {
                 return;
             };
-            if event_id == FILE_CREATE_EVENT_ID
-                && let Ok(object) = parser.try_parse::<u32>("FileObject")
+            if event_id != FILE_DELETE_EVENT_ID
+                && let Ok(object) = parser.try_parse::<Pointer>("FileObject")
                 && let Ok(mut paths) = file_paths.lock()
             {
                 if paths.len() >= FILE_OBJECT_PATH_CAPACITY {
@@ -355,19 +331,24 @@ fn file_callback(
                         paths.remove(&oldest_object);
                     }
                 }
-                paths.insert(object, path.clone());
+                paths.insert(*object, path.clone());
+            }
+            // FileIo/Create includes opens of existing files. Only use it to
+            // associate subsequent writes with a path.
+            if event_id == 64 {
+                return;
             }
             (action, path, None)
         }
         FILE_WRITE_EVENT_ID => {
             let (Ok(object), Ok(size)) = (
-                parser.try_parse::<u32>("FileObject"),
+                parser.try_parse::<Pointer>("FileObject"),
                 parser.try_parse::<u32>("IoSize"),
             ) else {
                 return;
             };
             let Ok(paths) = file_paths.lock() else { return };
-            let Some(path) = paths.get(&object).cloned() else {
+            let Some(path) = paths.get(&*object).cloned() else {
                 return;
             };
             ("write", path, (size > 0).then_some(u64::from(size)))
@@ -427,11 +408,11 @@ fn file_callback(
 fn network_callback(
     record: &EventRecord,
     schema_locator: &SchemaLocator,
-    event_sender: &SyncSender<String>,
+    event_sender: &EventSender,
     process_paths: &Arc<Mutex<HashMap<u32, String>>>,
     protocol: &str,
 ) {
-    let (action, direction, provider) = match (protocol, record.event_id()) {
+    let (action, direction, provider) = match (protocol, u16::from(record.opcode())) {
         ("tcp", TCP_CONNECT_IPV4_EVENT_ID | TCP_CONNECT_IPV6_EVENT_ID) => {
             ("connect", "outbound", NETWORK_PROVIDER_NAME)
         }
@@ -458,15 +439,13 @@ fn network_callback(
     ) else {
         return;
     };
-    let process_id = if protocol == "udp" {
-        parser
-            .try_parse::<u32>("context")
-            .unwrap_or_else(|_| record.process_id())
-    } else {
-        parser
-            .try_parse::<u32>("PID")
-            .unwrap_or_else(|_| record.process_id())
-    };
+    let process_id = parser
+        .try_parse::<u32>("PID")
+        .unwrap_or_else(|_| record.process_id());
+    if process_id == std::process::id() {
+        return;
+    }
+    let (local_port, remote_port) = (u16::from_be(local_port), u16::from_be(remote_port));
     let (local_address, remote_address, local_port, remote_port) = if direction == "inbound" {
         (remote_address, local_address, remote_port, local_port)
     } else {
@@ -536,35 +515,6 @@ fn process_reference(
         name,
         path,
     })
-}
-
-fn publish_events(receiver: Receiver<String>, gateway: GatewayClient) {
-    for event in receiver {
-        let event_id = serde_json::from_str::<serde_json::Value>(&event)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("event_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| "unknown".into());
-        if let Err(error) = gateway.publish(&event) {
-            eprintln!("could not send telemetry event {event_id} to gateway: {error}");
-        }
-    }
-}
-
-impl GatewayClient {
-    fn publish(&self, event: &str) -> Result<(), reqwest::Error> {
-        self.client
-            .post(&self.endpoint)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(event.to_owned())
-            .send()?
-            .error_for_status()?;
-        Ok(())
-    }
 }
 
 fn wall_clock_timestamp() -> Option<String> {

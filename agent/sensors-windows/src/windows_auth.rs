@@ -1,10 +1,11 @@
 use sentinelforge_agent_core::{Host, SCHEMA_VERSION, format_timestamp, uuid_v4_from_random};
+use sentinelforge_delivery::EventSender;
 use std::{
     ffi::c_void,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{SyncSender, TrySendError},
+        mpsc::TrySendError,
     },
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,19 +26,20 @@ const LOGON_QUERY: &str = "*[System[(EventID=4624 or EventID=4625)]]";
 const SECURITY_PROVIDER: &str = "Microsoft-Windows-Security-Auditing";
 
 struct AuthContext {
-    event_sender: SyncSender<String>,
+    event_sender: EventSender,
     host: Host,
 }
 
 pub fn start_listener(
-    event_sender: SyncSender<String>,
+    event_sender: EventSender,
     host: Host,
     running: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name("sentinelforge-windows-authentication".into())
         .spawn(move || {
-            if let Err(error) = listen(event_sender, host, running) {
+            if let Err(error) = listen(event_sender.clone(), host, running) {
+                event_sender.degraded();
                 eprintln!("Windows Security event subscription unavailable: {error}");
             }
         })
@@ -45,7 +47,7 @@ pub fn start_listener(
 }
 
 fn listen(
-    event_sender: SyncSender<String>,
+    event_sender: EventSender,
     host: Host,
     running: Arc<AtomicBool>,
 ) -> windows::core::Result<()> {
@@ -78,16 +80,17 @@ unsafe extern "system" fn authentication_callback(
     event: EVT_HANDLE,
 ) -> u32 {
     if action != EvtSubscribeActionDeliver {
+        if let Some(context) = unsafe { user_context.cast::<AuthContext>().as_ref() } {
+            context.event_sender.degraded();
+        }
         eprintln!(
             "Windows Security event subscription reported status {}",
             event.0
         );
         return 0;
     }
+    // Windows owns the event handle and closes it when this callback returns.
     let Some(context) = (unsafe { user_context.cast::<AuthContext>().as_ref() }) else {
-        unsafe {
-            let _ = EvtClose(event);
-        }
         return 0;
     };
     match render_xml(event).and_then(|xml| event_json(&xml, &context.host)) {
@@ -101,9 +104,6 @@ unsafe extern "system" fn authentication_callback(
             }
         },
         None => eprintln!("could not render Windows authentication event"),
-    }
-    unsafe {
-        let _ = EvtClose(event);
     }
     0
 }

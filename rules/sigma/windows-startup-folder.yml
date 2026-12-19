@@ -1,0 +1,22 @@
+title: Executable or script written to a Windows startup folder
+id: c178ac75-ee53-4546-812c-04fe420b2cf6
+status: test
+description: Review startup folder changes against software deployment and user logon policy.
+logsource:
+  product: windows
+  category: file_event
+detection:
+  selection:
+    action: write
+    TargetFilename|contains: '\Start Menu\Programs\Startup\'
+    TargetFilename|endswith:
+      - '.exe'
+      - '.lnk'
+      - '.bat'
+      - '.cmd'
+      - '.ps1'
+      - '.vbs'
+  condition: selection
+level: medium
+tags:
+  - attack.t1547.001

@@ -32,6 +32,7 @@ def _nats_tls() -> ssl.SSLContext | None:
     if not all((ca, cert, key)):
         raise RuntimeError("SF_MTLS_REQUIRED needs SF_NATS_CA_FILE, SF_NATS_CERT_FILE, and SF_NATS_KEY_FILE")
     context = ssl.create_default_context(cafile=ca)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(certfile=cert, keyfile=key)
     return context
 
@@ -96,6 +97,9 @@ async def run_worker() -> None:
                 batch_size,
                 checkpoint_size,
             )
+            # ack_sync needs the live connection; flush the last partial
+            # checkpoint before closing the transport on SIGTERM.
+            await _flush_pending(scorer, baseline_path, pending_acks)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -104,6 +108,8 @@ async def run_worker() -> None:
                 await _flush_pending(scorer, baseline_path, pending_acks)
             except Exception:
                 LOG.exception("could not checkpoint UEBA state before reconnecting")
+                # JetStream redelivers unacknowledged events on the next connection.
+                pending_acks.clear()
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=5)
             except TimeoutError:
@@ -111,11 +117,15 @@ async def run_worker() -> None:
         finally:
             if connection is not None:
                 try:
-                    await connection.close()
+                    # Pull subscriptions have no callback to drain queued messages.
+                    # Round-trip the pending acknowledgments before TLS shutdown.
+                    if connection.is_connected:
+                        await connection.flush(timeout=2)
                 except Exception:
-                    LOG.exception("error closing NATS connection")
+                    LOG.exception("error flushing NATS connection")
+                finally:
+                    await connection.close()
 
-    await _flush_pending(scorer, baseline_path, pending_acks)
     LOG.info("UEBA worker stopped")
 
 
@@ -132,7 +142,7 @@ async def _consume(
     while not stopping.is_set():
         try:
             messages = await subscription.fetch(batch_size, timeout=1)
-        except NatsTimeoutError:
+        except (NatsTimeoutError, asyncio.TimeoutError):
             await _flush_pending(scorer, baseline_path, pending_acks)
             continue
 

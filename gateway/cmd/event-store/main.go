@@ -45,9 +45,9 @@ func main() {
 	}
 	defer connection.Drain()
 	log.Printf("event store consuming events, alerts, and incidents and writing to %s", clickHouseURL)
-	consumerErrors := make(chan error, 3)
+	consumerErrors := make(chan error, 4)
 	go func() {
-		consumerErrors <- publisher.Consume(ctx, "EVENT_STORE", store.InsertEvent)
+		consumerErrors <- publisher.ConsumeEvents(ctx, "EVENT_STORE", store.InsertEvents)
 	}()
 	go func() {
 		consumerErrors <- publisher.ConsumeSubject(

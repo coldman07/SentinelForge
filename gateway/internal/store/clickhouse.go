@@ -156,6 +156,9 @@ func (s *ClickHouseStore) EnsureSchema(ctx context.Context) error {
 	if err := s.query(ctx, incidentSchema); err != nil {
 		return fmt.Errorf("create incidents table: %w", err)
 	}
+	if err := s.query(ctx, sensorSchema); err != nil {
+		return fmt.Errorf("create sensor table: %w", err)
+	}
 	return nil
 }
 
@@ -200,21 +203,22 @@ func (s *ClickHouseStore) InsertIncident(ctx context.Context, payload []byte) er
 }
 
 // ListRecentIncidents returns the newest deduplicated incident snapshots.
-func (s *ClickHouseStore) ListRecentIncidents(ctx context.Context, limit int) ([]IncidentSummary, error) {
+func (s *ClickHouseStore) ListRecentIncidents(ctx context.Context, limit int, filter Filter) ([]IncidentSummary, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	if limit > 100 {
 		limit = 100
 	}
+	where, params := filter.where("updated_at", "incident_json", "severity")
 	query := fmt.Sprintf(`SELECT incident_id,
-	 formatDateTime(updated_at, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS updated_at,
+	 formatDateTime(updated_at, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS observed,
 	 incident_json
-FROM sentinelforge.incidents FINAL
-ORDER BY updated_at DESC
-LIMIT %d
-FORMAT JSONEachRow`, limit)
-	body, err := s.requestBody(ctx, query, strings.NewReader(""))
+FROM sentinelforge.incidents FINAL %s
+ORDER BY updated_at DESC, incident_id
+LIMIT %d OFFSET %d
+FORMAT JSONEachRow`, where, limit, filter.Offset)
+	body, err := s.requestParams(ctx, query, strings.NewReader(""), params)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +227,7 @@ FORMAT JSONEachRow`, limit)
 	for {
 		var row struct {
 			IncidentID   string `json:"incident_id"`
-			UpdatedAt    string `json:"updated_at"`
+			UpdatedAt    string `json:"observed"`
 			IncidentJSON string `json:"incident_json"`
 		}
 		if err := decoder.Decode(&row); err != nil {
@@ -243,9 +247,18 @@ FORMAT JSONEachRow`, limit)
 	}
 }
 
-// InsertEvent stores searchable envelope columns and preserves the full event
-// JSON for fields not yet promoted into the event table schema.
-func (s *ClickHouseStore) InsertEvent(ctx context.Context, event []byte) error {
+func (s *ClickHouseStore) InsertEvents(ctx context.Context, events [][]byte) error {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	for _, event := range events {
+		if err := encodeEvent(encoder, event); err != nil {
+			return err
+		}
+	}
+	return s.request(ctx, "INSERT INTO sentinelforge.events FORMAT JSONEachRow", &body)
+}
+
+func encodeEvent(encoder *json.Encoder, event []byte) error {
 	var row eventRow
 	if err := json.Unmarshal(event, &row); err != nil {
 		return fmt.Errorf("decode event envelope: %w", err)
@@ -266,33 +279,33 @@ func (s *ClickHouseStore) InsertEvent(ctx context.Context, event []byte) error {
 		Action:    row.Action,
 		EventJSON: string(event),
 	}
-	body, err := json.Marshal(storedRow)
-	if err != nil {
+	if err := encoder.Encode(storedRow); err != nil {
 		return fmt.Errorf("encode ClickHouse row: %w", err)
 	}
-	return s.request(ctx, "INSERT INTO sentinelforge.events FORMAT JSONEachRow", bytes.NewReader(body))
+	return nil
 }
 
 // ListRecentEvents returns the newest event records for the local dashboard.
-func (s *ClickHouseStore) ListRecentEvents(ctx context.Context, limit int) ([]EventSummary, error) {
+func (s *ClickHouseStore) ListRecentEvents(ctx context.Context, limit int, filter Filter) ([]EventSummary, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	if limit > 100 {
 		limit = 100
 	}
+	where, params := filter.where("timestamp", "event_json", "category")
 	query := fmt.Sprintf(`SELECT
 	 event_id,
-	 formatDateTime(timestamp, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS timestamp,
-	 host_id,
+	 formatDateTime(timestamp, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS observed,
+	 `+eventHost+` AS resolved_host,
 	 category,
 	 action,
 	 event_json
-FROM sentinelforge.events
-ORDER BY timestamp DESC
-LIMIT %d
-FORMAT JSONEachRow`, limit)
-	body, err := s.requestBody(ctx, query, strings.NewReader(""))
+FROM sentinelforge.events %s
+ORDER BY timestamp DESC, event_id
+LIMIT %d OFFSET %d
+FORMAT JSONEachRow`, where, limit, filter.Offset)
+	body, err := s.requestParams(ctx, query, strings.NewReader(""), params)
 	if err != nil {
 		return nil, err
 	}
@@ -301,8 +314,8 @@ FORMAT JSONEachRow`, limit)
 	for {
 		var row struct {
 			EventID   string `json:"event_id"`
-			Timestamp string `json:"timestamp"`
-			HostID    string `json:"host_id"`
+			Timestamp string `json:"observed"`
+			HostID    string `json:"resolved_host"`
 			Category  string `json:"category"`
 			Action    string `json:"action"`
 			EventJSON string `json:"event_json"`
@@ -387,27 +400,28 @@ func (s *ClickHouseStore) InsertAlert(ctx context.Context, alert []byte) error {
 }
 
 // ListRecentAlerts returns the newest detections with full matched-event evidence.
-func (s *ClickHouseStore) ListRecentAlerts(ctx context.Context, limit int) ([]AlertSummary, error) {
+func (s *ClickHouseStore) ListRecentAlerts(ctx context.Context, limit int, filter Filter) ([]AlertSummary, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	if limit > 100 {
 		limit = 100
 	}
+	where, params := filter.where("timestamp", "alert_json", highestLevel)
 	query := fmt.Sprintf(`SELECT
 	 event_id,
-	 formatDateTime(timestamp, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS timestamp,
+	 formatDateTime(timestamp, '%%Y-%%m-%%dT%%H:%%i:%%S.%%fZ', 'UTC') AS observed,
 	 host_id,
 	 match_count,
 	 rule_ids,
 	 rule_titles,
 	 levels,
 	 alert_json
-FROM sentinelforge.alerts FINAL
-ORDER BY timestamp DESC
-LIMIT %d
-FORMAT JSONEachRow`, limit)
-	body, err := s.requestBody(ctx, query, strings.NewReader(""))
+FROM sentinelforge.alerts FINAL %s
+ORDER BY timestamp DESC, event_id
+LIMIT %d OFFSET %d
+FORMAT JSONEachRow`, where, limit, filter.Offset)
+	body, err := s.requestParams(ctx, query, strings.NewReader(""), params)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +430,7 @@ FORMAT JSONEachRow`, limit)
 	for {
 		var row struct {
 			EventID    string   `json:"event_id"`
-			Timestamp  string   `json:"timestamp"`
+			Timestamp  string   `json:"observed"`
 			HostID     string   `json:"host_id"`
 			MatchCount uint32   `json:"match_count"`
 			RuleIDs    []string `json:"rule_ids"`
@@ -456,9 +470,17 @@ func (s *ClickHouseStore) request(ctx context.Context, query string, body io.Rea
 }
 
 func (s *ClickHouseStore) requestBody(ctx context.Context, query string, body io.Reader) ([]byte, error) {
+	return s.requestParams(ctx, query, body, nil)
+}
+
+func (s *ClickHouseStore) requestParams(ctx context.Context, query string, body io.Reader, params map[string]string) ([]byte, error) {
 	endpoint := *s.endpoint
 	parameters := endpoint.Query()
 	parameters.Set("query", query)
+	parameters.Set("output_format_json_quote_64bit_integers", "0")
+	for key, value := range params {
+		parameters.Set("param_"+key, value)
+	}
 	endpoint.RawQuery = parameters.Encode()
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), body)
@@ -479,9 +501,12 @@ func (s *ClickHouseStore) requestBody(ctx context.Context, query string, body io
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return nil, fmt.Errorf("ClickHouse returned %s: %s", response.Status, strings.TrimSpace(string(message)))
 	}
-	result, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	result, err := io.ReadAll(io.LimitReader(response.Body, (16<<20)+1))
 	if err != nil {
 		return nil, fmt.Errorf("read ClickHouse response: %w", err)
+	}
+	if len(result) > 16<<20 {
+		return nil, fmt.Errorf("ClickHouse response exceeded 16 MiB")
 	}
 	return result, nil
 }

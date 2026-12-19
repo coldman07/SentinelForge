@@ -1,0 +1,6 @@
+[Unit]
+Description=SentinelForge mainframe
+Wants=sentinelforge@gateway.service sentinelforge@event-store.service sentinelforge@detection.service sentinelforge@ueba.service sentinelforge@correlation.service
+
+[Install]
+WantedBy=multi-user.target

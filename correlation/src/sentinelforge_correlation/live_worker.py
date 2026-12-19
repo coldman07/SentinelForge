@@ -17,6 +17,7 @@ from typing import Any
 import nats
 from nats.errors import TimeoutError as NatsTimeoutError
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy, StreamConfig
+from nats.js.errors import NotFoundError
 
 from .correlation import CorrelationEngine
 from .enrichment import EnrichmentEngine
@@ -38,6 +39,7 @@ def _nats_tls() -> ssl.SSLContext | None:
     if not all((ca, cert, key)):
         raise RuntimeError("SF_MTLS_REQUIRED needs SF_NATS_CA_FILE, SF_NATS_CERT_FILE, and SF_NATS_KEY_FILE")
     context = ssl.create_default_context(cafile=ca)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(certfile=cert, keyfile=key)
     return context
 
@@ -71,7 +73,9 @@ async def run_worker() -> None:
                 )
                 js = connection.jetstream()
                 await _ensure_stream(js, ENRICHED_STREAM, [ENRICHED_SUBJECT])
-                await _ensure_stream(js, INCIDENT_STREAM, [INCIDENT_SUBJECT])
+                # The gateway owns the incident stream. Its wildcard includes
+                # snapshots; adding the literal subject overlaps and NATS rejects it.
+                await js.stream_info(INCIDENT_STREAM)
                 enrich_sub = await js.pull_subscribe(
                     ALERT_SUBJECT,
                     durable=os.getenv("SF_ENRICHMENT_DURABLE_NAME", "SENTINELFORGE_ENRICHMENT"),
@@ -86,10 +90,6 @@ async def run_worker() -> None:
                     ),
                 )
                 LOG.info("consuming raw alert stream %s", ALERT_STREAM)
-                last_feed_refresh = await _consume_alerts(
-                    enrich_sub, js, engine, feed_loader, epss_url, last_feed_refresh,
-                    refresh_seconds, stop,
-                )
                 incident_sub = await js.pull_subscribe(
                     ENRICHED_SUBJECT,
                     durable=os.getenv("SF_CORRELATION_DURABLE_NAME", "SENTINELFORGE_CORRELATION"),
@@ -104,13 +104,12 @@ async def run_worker() -> None:
                     ),
                 )
                 LOG.info("consuming enriched alerts from %s", ENRICHED_STREAM)
-                await asyncio.gather(
-                    _consume_alerts(
+                async with asyncio.TaskGroup() as workers:
+                    workers.create_task(_consume_alerts(
                         enrich_sub, js, engine, feed_loader, epss_url, last_feed_refresh,
                         refresh_seconds, stop,
-                    ),
-                    _consume_enriched(incident_sub, js, stop),
-                )
+                    ))
+                    workers.create_task(_consume_enriched(incident_sub, js, stop))
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -121,7 +120,13 @@ async def run_worker() -> None:
                     pass
             finally:
                 if connection is not None:
-                    await connection.close()
+                    try:
+                        if connection.is_connected:
+                            await connection.flush(timeout=2)
+                    except Exception:
+                        LOG.exception("error flushing NATS connection")
+                    finally:
+                        await connection.close()
     finally:
         feed_loader.close()
 
@@ -133,7 +138,7 @@ async def _consume_alerts(subscription: Any, js: Any, engine: EnrichmentEngine,
     while not stop.is_set():
         try:
             messages = await subscription.fetch(1, timeout=1)
-        except NatsTimeoutError:
+        except (NatsTimeoutError, asyncio.TimeoutError):
             continue
         for message in messages:
             try:
@@ -150,7 +155,9 @@ async def _consume_alerts(subscription: Any, js: Any, engine: EnrichmentEngine,
                         engine.kev = kev
                     last_refresh = now
                 alert = _normalize_alert(envelope)
-                cves = alert["vulnerabilities"]
+                cves = [str(cve) for cve in alert.get("vulnerabilities") or []]
+                if alert.get("cve"):
+                    cves.append(str(alert["cve"]))
                 missing_cves = [
                     cve for cve in cves
                     if cve.casefold() not in {k.casefold() for k in engine.epss}
@@ -195,7 +202,7 @@ async def _consume_enriched(subscription: Any, js: Any, stop: asyncio.Event) -> 
     while not stop.is_set():
         try:
             messages = await subscription.fetch(1, timeout=1)
-        except NatsTimeoutError:
+        except (NatsTimeoutError, asyncio.TimeoutError):
             continue
         for message in messages:
             try:
@@ -299,12 +306,16 @@ def _stable_incident_id(incident: Any) -> str:
 async def _ensure_stream(js: Any, name: str, subjects: list[str]) -> None:
     try:
         info = await js.stream_info(name)
-    except Exception:
+    except NotFoundError:
         await js.add_stream(StreamConfig(name=name, subjects=subjects))
         return
     existing = set(info.config.subjects or [])
-    if not set(subjects).issubset(existing):
-        await js.update_stream(StreamConfig(name=name, subjects=sorted(existing | set(subjects))))
+    missing = [s for s in subjects if s not in existing and not any(
+        pattern.endswith(".>") and s.startswith(pattern[:-1]) for pattern in existing
+    )]
+    if missing:
+        info.config.subjects = sorted(existing | set(missing))
+        await js.update_stream(info.config)
 
 
 def _load_asset_criticality() -> dict[str, str]:

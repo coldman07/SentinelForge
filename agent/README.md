@@ -1,5 +1,8 @@
 # Rust endpoint agent
 
+For independent Windows and Linux service packages, per-host certificates and
+installation checks, follow the [agent deployment guide](../deploy/README.md).
+
 The first Rust slice is the platform-neutral process-start event model in
 `core/`. Its fields follow the versioned Protobuf contract in
 `../proto/events/v1/event.proto`.
@@ -25,10 +28,11 @@ Security log events 4624 and 4625 for
 successful and failed logons; its service account must have permission to read
 that channel. Configure `SF_GATEWAY_URL` to point at the gateway; it defaults
 to `http://127.0.0.1:8080/v1/events`.
-ETW callbacks enqueue events into a bounded in-memory queue and a worker thread
-performs HTTP delivery. Events are logged to stderr and dropped if the queue is
-full or the gateway request fails; a persistent offline queue and retry policy
-remain future work.
+ETW and eBPF use a 4,096-event memory queue feeding a separate SQLite writer.
+The service installers configure a private `SF_SPOOL_PATH` for offline delivery;
+foreground runs without a path use an in-memory outbox. The sender replays
+unconfirmed events and reports queued, accepted and dropped counts to the
+mainframe. See the deployment guide for capacity and retention limits.
 
 Run the current core checks from this directory with:
 
@@ -43,7 +47,7 @@ For foreground lab use, build and run the Windows sensor from an elevated
 Windows terminal:
 
 ```powershell
-$env:SF_GATEWAY_URL = "http://<gateway-host>:8080/v1/events"
+$env:SF_GATEWAY_URL = "http://127.0.0.1:8080/v1/events"
 cargo build -p sentinelforge-windows-sensor
 cargo run -p sentinelforge-windows-sensor -- --console
 ```
@@ -66,8 +70,8 @@ LocalSystem, which can read the Security log and start the kernel ETW sessions.
 Set `SF_GATEWAY_URL` in the system environment before starting the service when
 the gateway is not on the same host.
 
-The default gateway route is an unauthenticated development transport. For
-mTLS, set `SF_MTLS_REQUIRED=true`, use an `https://` `SF_GATEWAY_URL`, and set
+Plain HTTP is limited to local development. Remote delivery requires
+mTLS. Set `SF_MTLS_REQUIRED=true`, use an `https://` `SF_GATEWAY_URL`, and set
 `SF_GATEWAY_CA_FILE`, `SF_GATEWAY_CERT_FILE`, and `SF_GATEWAY_KEY_FILE` to the
 trusted CA and agent client identity. The gateway must require client
 certificates signed by the corresponding CA. Keep the agent private key

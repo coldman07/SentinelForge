@@ -868,7 +868,22 @@ func loopbackRequest(r *http.Request) bool {
 		host = strings.Trim(r.RemoteAddr, "[]")
 	}
 	address := net.ParseIP(host)
-	return address != nil && address.IsLoopback()
+	if address != nil && address.IsLoopback() {
+		return true
+	}
+	// Containerized local deployments terminate the published port on the
+	// Docker bridge, so RemoteAddr is never loopback. When the operator has
+	// explicitly opted in, trust a loopback Host header, matching the
+	// dashboard data APIs.
+	if os.Getenv("SF_TRUST_LOOPBACK_HOST_HEADER") != "true" {
+		return false
+	}
+	requestHost, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		requestHost = strings.Trim(r.Host, "[]")
+	}
+	requestAddress := net.ParseIP(requestHost)
+	return (requestAddress != nil && requestAddress.IsLoopback()) || strings.EqualFold(requestHost, "localhost")
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, target any) bool {

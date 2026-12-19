@@ -206,8 +206,6 @@ def _parse_time(value: Any) -> datetime | None:
         except ValueError:
             continue
     try:
-        from datetime import timezone
-
         return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc).replace(tzinfo=None)
     except ValueError:
         return None

@@ -1,0 +1,10 @@
+[package]
+name = "sentinelforge-delivery"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"

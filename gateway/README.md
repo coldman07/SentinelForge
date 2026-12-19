@@ -1,10 +1,24 @@
 # Ingestion gateway and telemetry dashboard
 
+The [mainframe package](../deploy/README.md) sets `SF_AGENT_ADDR=:8443` for
+dedicated TLS 1.3 agent ingestion. Each verified certificate must contain the
+URI SAN `urn:sentinelforge:host:<host_id>`. The console must then bind to a
+numeric loopback address and will reject `POST /v1/events`. On the agent
+port `GET /healthz` requires `X-SentinelForge-Host` matching the certificate.
+`POST /v1/events/batch` accepts 1–64 events within 1 MiB and checks the entire
+batch before publication. Partial broker failures can result in retries, with
+JetStream duplicate suppression keyed by host and event ID. `POST /v1/heartbeat`
+stores delivery health separately from telemetry using the server receipt time.
+The combined listener below is for local development.
+
 This is the first Go gateway slice for M1. It exposes:
 
 - `GET /healthz` for process health.
+- `GET /readyz` for JetStream event consumer registration and ClickHouse schema access.
+- `GET /v1/sensors` for the latest 500 authenticated check-ins in the last 30 days.
 - `POST /v1/events` for validating one JSON event shaped like the documented event example.
 - `GET /` for the local read-only telemetry dashboard.
+- `GET /v1/overview?hours=24` for full-window counts, 72 time buckets and the 500 most recently seen hosts. The record APIs support `hours` (1–2160), `offset` (0–100000), `q` (evidence search), `group` (category/severity) and `host` (events/alerts).
 - `GET /v1/events` for recent stored events (loopback only; limit capped at 100).
 - `GET /v1/alerts` for recent Sigma detections and evidence (loopback only; limit capped at 100).
 - `GET /v1/incidents` for persisted correlated incident snapshots (loopback only; limit capped at 100).
@@ -23,7 +37,7 @@ Run the gateway with Go 1.22 or newer:
 go run .
 ```
 
-The listener defaults to `:8080`; set `SF_GATEWAY_ADDR` to change it. Requests
+The listener defaults to `127.0.0.1:8080`; set `SF_GATEWAY_ADDR` to change it. Requests
 are limited to 1 MiB. The route returns `202 Accepted` only after JetStream
 confirms the event in the durable `SENTINELFORGE_EVENTS` stream. Messages use
 subjects `sentinelforge.events.v1.<category>`.
@@ -103,7 +117,7 @@ and executing response actions remain outside this slice.
 
 This JSON route is a development scaffold. The versioned Protobuf contract in
 `../proto/events/v1/event.proto` remains authoritative for the planned gRPC
-transport and agent authentication.
+transport. The native agent listener uses per-host certificate authentication today.
 
 ## M9 transport and update hardening
 
@@ -144,3 +158,5 @@ creates an Ed25519 key pair (protect the private key). Use
 `go run ./cmd/update-verify sign <artifact> <version> <private-key> <manifest>`
 to create a signed digest manifest and `... verify <artifact> <public-key>
 <manifest>` to verify it. Verification does not install or execute updates.
+See [verified package downloads](../deploy/README.md#download-and-verify-a-release)
+for the version-pinned `fetch` command and public key rotation.

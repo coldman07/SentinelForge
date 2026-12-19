@@ -11,4 +11,11 @@ venv/
 data/
 node_modules/
 deploy/certs/
+/release/
+*.key
+*.pem
+*.pfx
+*.db
+*.db-wal
+*.db-shm
 *.log

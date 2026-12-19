@@ -1,0 +1,36 @@
+[Unit]
+Description=SentinelForge mainframe - %i
+Wants=network-online.target
+After=network-online.target nats-server.service clickhouse-server.service
+PartOf=sentinelforge.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=sentinelforge-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/sentinelforge-%i
+Environment=SF_RULES_DIR=/opt/sentinelforge/rules
+Environment=SF_DETECTION_BIN=/opt/sentinelforge/bin/detection
+Environment=SF_CONTROL_STATE_PATH=/var/lib/sentinelforge-gateway/control-plane.json
+Environment=SF_UEBA_BASELINE_PATH=/var/lib/sentinelforge-ueba/baseline.json
+Environment=SF_ASSISTANT_AUDIT_PATH=/var/lib/sentinelforge-assistant/audit.jsonl
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/sentinelforge/%i.env
+ExecStart=/opt/sentinelforge/bin/%i
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -34,6 +34,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 5 && args[0] == "fetch" {
+		return fetch(args[1], args[2], args[3], args[4])
+	}
 	if len(args) == 3 && args[0] == "keygen" {
 		publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -89,41 +92,50 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(keyData)))
-		if err != nil {
-			return fmt.Errorf("decode base64 key: %w", err)
-		}
-		if len(key) != ed25519.PublicKeySize {
-			return errors.New("public key must be a base64 encoded Ed25519 public key")
-		}
 		encoded, err := os.ReadFile(args[3])
 		if err != nil {
 			return err
 		}
-		var m manifest
-		if err := json.Unmarshal(encoded, &m); err != nil {
-			return err
-		}
-		if m.SHA256 != fields.SHA256 {
-			return errors.New("artifact SHA-256 does not match signed manifest")
-		}
-		fields.Version = m.Version
-		signature, err := base64.StdEncoding.DecodeString(m.Signature)
+		m, err := verify(artifact, keyData, encoded)
 		if err != nil {
 			return err
-		}
-		payload, err := json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-		if !ed25519.Verify(ed25519.PublicKey(key), payload, signature) {
-			return errors.New("manifest signature is invalid")
 		}
 		fmt.Printf("verified %s (%s)\n", m.Version, m.SHA256)
 		return nil
 	default:
 		return errors.New("action must be sign or verify")
 	}
+}
+
+func verify(artifact, keyData, encoded []byte) (manifest, error) {
+	var m manifest
+	if err := json.Unmarshal(encoded, &m); err != nil {
+		return m, err
+	}
+	digest := sha256.Sum256(artifact)
+	if m.Version == "" || m.SHA256 != hex.EncodeToString(digest[:]) {
+		return m, errors.New("missing version or SHA-256 mismatch")
+	}
+	signature, err := base64.StdEncoding.DecodeString(m.Signature)
+	if err != nil {
+		return m, err
+	}
+	payload, err := json.Marshal(signedFields{Version: m.Version, SHA256: m.SHA256})
+	if err != nil {
+		return m, err
+	}
+	// Rotation uses an operator-provisioned trust file with an overlap period.
+	// A release can never instruct the verifier to trust a new key.
+	for _, line := range strings.Fields(string(keyData)) {
+		key, err := base64.StdEncoding.DecodeString(line)
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			return m, errors.New("invalid trusted Ed25519 key")
+		}
+		if ed25519.Verify(ed25519.PublicKey(key), payload, signature) {
+			return m, nil
+		}
+	}
+	return m, errors.New("manifest signature is invalid")
 }
 
 func writeNew(path string, data []byte, mode os.FileMode) error {

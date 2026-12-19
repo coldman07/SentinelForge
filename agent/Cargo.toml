@@ -1,5 +1,6 @@
 [workspace]
-members = ["core", "sensors-windows"]
+members = ["core", "delivery", "sensors-windows"]
+exclude = ["sensors-linux"]
 resolver = "2"
 
 [workspace.dependencies]

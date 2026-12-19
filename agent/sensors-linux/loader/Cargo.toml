@@ -7,9 +7,11 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 aya.workspace = true
+ctrlc = { version = "3", features = ["termination"] }
 libc = "0.2"
 sentinelforge-process-common = { path = "../common" }
 sentinelforge-agent-core = { path = "../../core" }
+sentinelforge-delivery = { path = "../../delivery" }
 
 [build-dependencies]
 anyhow.workspace = true

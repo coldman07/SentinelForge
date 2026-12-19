@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -31,17 +33,18 @@ type Publisher interface {
 
 // EventReader provides recent stored events to the local dashboard.
 type EventReader interface {
-	ListRecentEvents(ctx context.Context, limit int) ([]store.EventSummary, error)
+	ListRecentEvents(ctx context.Context, limit int, filter store.Filter) ([]store.EventSummary, error)
+	Overview(ctx context.Context, hours int) (store.Overview, error)
 }
 
 // AlertReader provides recent stored detections to the local dashboard.
 type AlertReader interface {
-	ListRecentAlerts(ctx context.Context, limit int) ([]store.AlertSummary, error)
+	ListRecentAlerts(ctx context.Context, limit int, filter store.Filter) ([]store.AlertSummary, error)
 }
 
 // IncidentReader provides current incident snapshots to the local dashboard and assistant.
 type IncidentReader interface {
-	ListRecentIncidents(ctx context.Context, limit int) ([]store.IncidentSummary, error)
+	ListRecentIncidents(ctx context.Context, limit int, filter store.Filter) ([]store.IncidentSummary, error)
 }
 
 // Event is the JSON representation of sentinelforge.events.v1.Event. The
@@ -89,6 +92,8 @@ type Handler struct {
 	incidentReader  IncidentReader
 	assistantURL    string
 	assistantClient *http.Client
+	requireIdentity bool
+	sensors         SensorStore
 }
 
 func NewHandler(publisher Publisher) http.Handler {
@@ -116,6 +121,7 @@ func NewHandlerWithServices(publisher Publisher, eventReader EventReader, alertR
 		assistantURL:    strings.TrimRight(assistantURL, "/"),
 		assistantClient: &http.Client{Timeout: 90 * time.Second},
 	}
+	h.sensors, _ = eventReader.(SensorStore)
 	mux := http.NewServeMux()
 	mux.Handle("GET /{$}", dashboard.Handler())
 	mux.Handle("GET /assets/", dashboard.Handler())
@@ -123,16 +129,88 @@ func NewHandlerWithServices(publisher Publisher, eventReader EventReader, alertR
 	mux.HandleFunc("GET /v1/events", h.events)
 	mux.HandleFunc("GET /v1/alerts", h.alerts)
 	mux.HandleFunc("GET /v1/incidents", h.incidents)
+	mux.HandleFunc("GET /v1/overview", h.overview)
+	mux.HandleFunc("GET /v1/sensors", h.listSensors)
 	mux.HandleFunc("POST /v1/assistant/investigate", h.assistantProxy("/v1/investigate"))
 	mux.HandleFunc("POST /v1/assistant/explain-alert", h.assistantProxy("/v1/explain-alert"))
 	mux.HandleFunc("POST /v1/assistant/investigate-incident", h.assistantProxy("/v1/investigate-incident"))
-	mux.HandleFunc("POST /v1/events", h.ingest)
+	if publisher != nil {
+		mux.HandleFunc("POST /v1/events", h.ingest)
+	}
 	controlplane.NewFromEnv().Mount(mux)
 	return mux
 }
 
+// NewAgentHandler is the only handler exposed on the dedicated mTLS listener.
+// Keep this separate from the console even when a client supplies a local Host.
+func NewAgentHandler(publisher Publisher, sensors SensorStore) http.Handler {
+	h := &Handler{publisher: publisher, requireIdentity: true, sensors: sensors}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/events", h.ingest)
+	mux.HandleFunc("POST /v1/events/batch", h.ingest)
+	mux.HandleFunc("POST /v1/heartbeat", h.heartbeat)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get("X-SentinelForge-Host")
+		if id == "" || !agentIdentityMatches(r, id) {
+			http.Error(w, "agent certificate does not identify this host", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// Bound memory for concurrent decoders, including HTTP/2 streams.
+	slots := make(chan struct{}, 64)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			mux.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "ingestion busy", http.StatusTooManyRequests)
+		}
+	})
+}
+
+func agentIdentityMatches(r *http.Request, hostID string) bool {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		return false
+	}
+	for _, uri := range r.TLS.VerifiedChains[0][0].URIs {
+		if uri.String() == "urn:sentinelforge:host:"+hostID {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
+	if !h.requireLoopback(w, r) {
+		return
+	}
+	filter, ok := requestedFilter(w, r)
+	if !ok {
+		return
+	}
+	if h.eventReader == nil {
+		http.Error(w, "event store is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if filter.Hours == 0 {
+		filter.Hours = 24
+	}
+	data, err := h.eventReader.Overview(r.Context(), filter.Hours)
+	if err != nil {
+		log.Printf("overview: %v", err)
+		http.Error(w, "could not load overview", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(data)
 }
 
 func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +225,11 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	events, err := h.eventReader.ListRecentEvents(r.Context(), limit)
+	filter, ok := requestedFilter(w, r)
+	if !ok {
+		return
+	}
+	events, err := h.eventReader.ListRecentEvents(r.Context(), limit, filter)
 	if err != nil {
 		http.Error(w, "could not load event records", http.StatusServiceUnavailable)
 		return
@@ -171,7 +253,11 @@ func (h *Handler) alerts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	alerts, err := h.alertReader.ListRecentAlerts(r.Context(), limit)
+	filter, ok := requestedFilter(w, r)
+	if !ok {
+		return
+	}
+	alerts, err := h.alertReader.ListRecentAlerts(r.Context(), limit, filter)
 	if err != nil {
 		http.Error(w, "could not load alert records", http.StatusServiceUnavailable)
 		return
@@ -195,7 +281,11 @@ func (h *Handler) incidents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	incidents, err := h.incidentReader.ListRecentIncidents(r.Context(), limit)
+	filter, ok := requestedFilter(w, r)
+	if !ok {
+		return
+	}
+	incidents, err := h.incidentReader.ListRecentIncidents(r.Context(), limit, filter)
 	if err != nil {
 		http.Error(w, "could not load incident records", http.StatusServiceUnavailable)
 		return
@@ -271,6 +361,28 @@ func (h *Handler) requireLoopback(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+func requestedFilter(w http.ResponseWriter, r *http.Request) (store.Filter, bool) {
+	q := r.URL.Query()
+	f := store.Filter{Host: q.Get("host"), Query: q.Get("q"), Group: q.Get("group")}
+	var err error
+	if q.Has("hours") {
+		f.Hours, err = strconv.Atoi(q.Get("hours"))
+		if err != nil || f.Hours < 1 || f.Hours > 2160 {
+			http.Error(w, "hours must be between 1 and 2160", http.StatusBadRequest)
+			return f, false
+		}
+	}
+	if q.Has("offset") {
+		f.Offset, err = strconv.Atoi(q.Get("offset"))
+	}
+	if err != nil || f.Offset < 0 || f.Offset > 100000 || len(f.Query) > 512 || len(f.Host) > 256 ||
+		len(f.Group) > 32 || (r.URL.Path == "/v1/incidents" && f.Host != "") {
+		http.Error(w, "invalid record filter", http.StatusBadRequest)
+		return f, false
+	}
+	return f, true
+}
+
 func requestedLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	limit := 100
 	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
@@ -308,33 +420,60 @@ func isLoopbackRequest(r *http.Request) bool {
 
 func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxEventBytes)
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media != "application/json" {
 		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
 		return
 	}
 
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	var event Event
-	if err := decoder.Decode(&event); err != nil {
-		http.Error(w, "invalid event JSON", http.StatusBadRequest)
-		return
+	batch := r.URL.Path == "/v1/events/batch"
+	if batch {
+		if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+			http.Error(w, "expected an event array", http.StatusBadRequest)
+			return
+		}
+	}
+	// Validate every identity and payload before publishing any part of a batch.
+	var events []Event
+	for !batch || decoder.More() {
+		var event Event
+		if len(events) == 64 || decoder.Decode(&event) != nil {
+			http.Error(w, "invalid event JSON or batch size", http.StatusBadRequest)
+			return
+		}
+		if err := event.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if h.requireIdentity && !agentIdentityMatches(r, event.Host.HostID) {
+			http.Error(w, "agent certificate does not identify this host", http.StatusForbidden)
+			return
+		}
+		events = append(events, event)
+		if !batch {
+			break
+		}
+	}
+	if batch {
+		if token, err := decoder.Token(); err != nil || token != json.Delim(']') || len(events) == 0 {
+			http.Error(w, "invalid event array", http.StatusBadRequest)
+			return
+		}
 	}
 	if err := ensureSingleJSONValue(decoder); err != nil {
-		http.Error(w, "request must contain one event", http.StatusBadRequest)
-		return
-	}
-	if err := event.Validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "unexpected trailing data", http.StatusBadRequest)
 		return
 	}
 	if h.publisher == nil {
 		http.Error(w, "event publisher is not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if err := h.publisher.Publish(event); err != nil {
-		http.Error(w, "event could not be accepted", http.StatusServiceUnavailable)
-		return
+	for _, event := range events {
+		if r.Context().Err() != nil || h.publisher.Publish(event) != nil {
+			http.Error(w, "event could not be accepted", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusAccepted)
 }

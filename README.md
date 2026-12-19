@@ -6,19 +6,21 @@
 
 *Kernel-level telemetry · Hybrid detection (Sigma + UEBA) · Attack-chain correlation · Evidence-grounded AI analyst · Human-approved adaptive rules*
 
-![Status](https://img.shields.io/badge/status-early%20development-orange)
+![Status](https://img.shields.io/badge/status-release%20candidate-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue)
 ![Platforms](https://img.shields.io/badge/endpoints-Windows%20%7C%20Linux-informational)
 ![Rust](https://img.shields.io/badge/agent-Rust-dea584?logo=rust&logoColor=white)
 ![Go](https://img.shields.io/badge/backend-Go-00ADD8?logo=go&logoColor=white)
 ![Python](https://img.shields.io/badge/ML%20%26%20AI-Python-3776AB?logo=python&logoColor=white)
-![TypeScript](https://img.shields.io/badge/dashboard-TypeScript-3178C6?logo=typescript&logoColor=white)
+![React](https://img.shields.io/badge/dashboard-React-3178C6?logo=react&logoColor=white)
 
 </div>
 
 ---
 
-> 🚧 **Project status: early development.** The first implementation slices are in place: the Protobuf event contract, Go ingestion gateway, NATS JetStream bus, ClickHouse event and alert store, Linux eBPF process/file/network sensors, Windows ETW process/file/TCP/UDP sensors and Security log authentication telemetry with foreground and Windows service entry points, Rust Sigma and Python UEBA workers, and a local dashboard for telemetry and detections. Remaining platform services are still planned.
+> **[Download the release candidate](https://github.com/coldman07/SentinelForge/releases/tag/v0.1.0-rc.1)** · [Install and verify](deploy/README.md) · [Release notes](RELEASE.md)
+>
+> Install one Linux mainframe and a separate Windows ETW or Linux eBPF agent on each endpoint. Docker Compose remains the local test stack. The architecture below includes longer-term design goals; the deployment guide describes the current runtime.
 
 > ⚠️ **Authorised use only.** Deploy agents only on systems you own or have explicit written permission to monitor, and run all attack simulations in an isolated lab.
 
@@ -167,7 +169,7 @@ flowchart LR
 ## 🧩 Component Deep Dive
 
 ### 1. Endpoint agent (Rust)
-A small, privileged, self-protecting sensor.
+A privileged telemetry sensor with service recovery and restricted local storage.
 
 **Implemented slices:** the Linux Rust loader and eBPF programs emit process, file and network events in the shared JSON shape, including process identity when `/proc` resolves it. The Windows Rust sensor reads process starts, file create/delete/write events, outbound TCP connects, accepted TCP connections, UDP sends/receives, and successful/failed logons, then POSTs them to the gateway. It includes process context when ETW supplies a PID already observed by the process sensor. It can run in foreground lab mode or as a Windows service. Kernel trace collection requires an elevated service account; file paths may use device names.
 
@@ -180,10 +182,10 @@ A small, privileged, self-protecting sensor.
 | **Persistence** | Run keys, scheduled tasks, services, WMI | cron, systemd units, shell profiles, `authorized_keys` |
 | **Network** | Kernel TCP/IP and UDP/IP ETW (TCP connect/accept, UDP send/receive) | eBPF socket tracing (connect/accept/DNS) |
 
-Agent responsibilities: collect → filter → enrich locally (hashes, lineage) → queue on disk → ship over mTLS. A **resource governor** caps CPU/RAM/IO, and a **local queue** survives network loss.
+Installed sensors spool events to a bounded SQLite queue, deliver batches over mTLS and report delivery health every 30 seconds. The table includes planned capabilities; see the [Windows](agent/README.md) and [Linux](agent/sensors-linux/README.md) coverage notes.
 
 ### 2. Ingestion gateway (Go)
-The gateway validates one JSON event against the current schema and publishes accepted events to the durable NATS JetStream stream. It serves a local read-only telemetry dashboard and loopback-only `GET /v1/events` API. Agent authentication, Protobuf/gRPC transport, normalisation, rate limiting and back-pressure remain planned.
+The gateway validates JSON telemetry and publishes accepted events to NATS JetStream. The mainframe deployment checks the client certificate against the event's host ID on a separate ingestion listener. Dashboard and operator APIs stay on loopback. Protobuf/gRPC remains planned.
 
 ### 3. Event bus
 NATS JetStream decouples ingestion from consumers. ClickHouse consumers read the durable event and alert streams and acknowledge messages after storage. The Rust Sigma worker and Python UEBA worker consume durable event streams and publish evidence-linked matches to the durable alerts stream. Kafka/Redpanda remains an alternative for a later deployment profile.
@@ -209,7 +211,7 @@ The M6 worker maintains a bounded rolling alert window, groups alerts by shared 
 The gateway includes a local control-plane API for rule candidates, replay reports, approvals, immutable signed versions, rollback records, response requests, and a hash-chained audit log. Candidate validation and replay use the same Rust Sigma parser/evaluator as detection. **Open Policy Agent (OPA)** makes fail-closed response approval decisions; requests are recorded but are not executed by this stage.
 
 ### 10. Analyst dashboard (React + Vite)
-The React/Vite dashboard is built into the Go gateway and presents live event and detection summaries, severity/category filters, expandable telemetry and matched-rule evidence, correlated incident timelines, and a responsive investigation workspace. Alert explanations and incident investigations call the read-only M7 assistant and show its event citations. Host/user inventory, hunting, rule management, and approval queues remain planned.
+The React/Vite dashboard is embedded in the gateway. It shows time-window totals, event and detection activity, endpoint inventory, filtered evidence, incident timelines and JSON export. Alert explanations and incident investigations use the optional read-only assistant.
 
 ## 📐 Event Schema
 
@@ -236,7 +238,7 @@ Telemetry is normalised into a unified cross-platform schema, designed to map cl
 }
 ```
 
-Categories: `process`, `authentication`, `file`, `service`, `persistence`, `network`. The wire format is Protobuf; JSON is shown for readability. The initial versioned wire contract is [`proto/events/v1/event.proto`](proto/events/v1/event.proto).
+Categories: `process`, `authentication`, `file`, `service`, `persistence`, `network`. The current transport uses JSON. The proposed Protobuf contract is [`proto/events/v1/event.proto`](proto/events/v1/event.proto).
 
 ## 🎯 Detection Pipeline
 
@@ -263,8 +265,7 @@ An **analyst co-pilot, not an autonomous operator.**
 The first M7 slice is available in `assistant/`: a loopback HTTP service that
 retrieves bounded recent events and alerts, asks an OpenAI-compatible model to
 analyze that evidence, checks cited event IDs, and writes JSONL audit records.
-It has no write or response tools. Incident retrieval and dashboard integration
-remain in progress.
+It also retrieves incident evidence and integrates with the dashboard. It has no write or response tools.
 
 **Guardrails**
 - **Read-only tools** by default, exposed through a narrow API (MCP-style).
@@ -390,7 +391,7 @@ git clone https://github.com/coldman07/SentinelForge.git
 cd SentinelForge
 
 # Start the local gateway, dashboard, event bus, ClickHouse store, and workers
-docker compose -f deploy/docker-compose.yml up -d --build nats clickhouse gateway event-store detection ueba
+docker compose -f deploy/docker-compose.yml up -d --build nats clickhouse gateway event-store detection ueba enrichment-correlation
 ```
 
 Wait for ClickHouse and NATS to become healthy, then open `http://127.0.0.1:8080/`. The gateway dashboard and event API bind to loopback. The first startup builds the Go and Rust images and may take several minutes.
@@ -448,7 +449,7 @@ for real environments, seed it with a trusted JSONL baseline using
 `SF_UEBA_BASELINE_SEED` before startup. The included demo data is synthetic and
 only intended to illustrate the offline evaluator.
 
-To stop the local services, run `docker compose -f deploy/docker-compose.yml down`. Add `-v` only if you also want to delete the local event, baseline, and queue data. Linux sensor build and run details are in [`agent/sensors-linux/README.md`](agent/sensors-linux/README.md). Unified agent enrollment and service installation are not implemented yet.
+To stop the local services, run `docker compose -f deploy/docker-compose.yml down`. Add `-v` only if you also want to delete the local event, baseline, and queue data. For separate machines follow the [native deployment guide](deploy/README.md). Do not expose the development Compose ports to other machines.
 
 **Recommended lab setup:** an isolated network with one Linux and one Windows VM as endpoints, plus a host with at least 8 GB RAM for the server stack.
 
@@ -575,10 +576,15 @@ An EDR is a high-value target, so its own security is a first-class requirement.
   - [x] Optional fail-closed mTLS for Windows agent → gateway, gateway/event-store → NATS, and Rust/Python JetStream workers
   - [x] Ed25519-signed update artifact manifests with digest verification utility
   - [x] Windows service SID and crash-recovery hardening helper
-  - [ ] End-to-end deployment of distinct per-service certificates and TLS for every datastore/policy link
-  - [ ] Signed update download, staged installation, rollback, and key rotation
+  - [x] Separate agent and mainframe packages, certificate-bound identities, bounded offline storage and sensor check-ins
+  - [x] Distinct per-service certificates for native NATS, ClickHouse and OPA links, tested in the isolated package suite
+  - [x] Signed package download to a staging directory with operator-managed trust key rotation
+  - [ ] Automated staged installation, rollback and minimum-version enforcement
   - [ ] Kernel driver and tamper prevention enforcement
 - [ ] **M10** — Benchmarks, documentation, first public release
+  - [x] Native deployment guide, package validation and synthetic loopback timings
+  - [x] Windows agent, Linux agent and Linux mainframe release candidate with signed checksums
+  - [ ] Privileged endpoint validation, long-running resource and detection benchmarks, stable release
 
 **Future ideas:** macOS agent (Endpoint Security Framework), Sigma import/export tooling, ATT&CK coverage heatmap, multi-tenant mode, richer response playbooks, memory-scanning with YARA.
 

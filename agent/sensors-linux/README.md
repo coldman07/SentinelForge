@@ -78,6 +78,9 @@ Then run:
 cargo run --release
 ```
 
-Loading the program requires the kernel capabilities and permissions for eBPF
-and tracepoint access. The loader emits JSON to stdout; sending it to the
-gateway is a later step.
+Loading the program requires kernel permissions for eBPF and tracepoint access.
+Without gateway settings the loader emits JSON to stdout. Set `SF_GATEWAY_URL`
+to `http://127.0.0.1:8080/v1/events` for a local lab. Remote endpoints require
+an HTTPS URL, trusted CA, agent certificate and private key. `--check` verifies
+the configured identity without loading eBPF. See the [native deployment guide](../../deploy/README.md)
+for the independent systemd agent package and remote configuration.
