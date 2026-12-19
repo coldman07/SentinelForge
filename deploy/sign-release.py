@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import re
 import subprocess
 import tarfile
 import zipfile
@@ -35,18 +36,27 @@ ASSETS = {
 }
 
 
-def inspect(name, data):
+def inspect(name, data, *, certifi=False):
     path = PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
         raise ValueError(f"unsafe archive path: {name}")
-    if path.suffix.lower() in {".key", ".crt", ".pem", ".pfx", ".env", ".db"} or path.name == ".env":
+    # The HTTP client ships certifi's public trust anchors. Restrict this
+    # exception to that one wheel member and certificate-only PEM blocks.
+    public_roots = (
+        certifi
+        and name == "certifi/cacert.pem"
+        and set(re.findall(rb"-----BEGIN ([^-]+)-----", data)) == {b"CERTIFICATE"}
+    )
+    if not public_roots and (
+        path.suffix.lower() in {".key", ".crt", ".pem", ".pfx", ".env", ".db"} or path.name == ".env"
+    ):
         raise ValueError(f"unexpected credential or state file: {name}")
-    if b"-----BEGIN PRIVATE KEY-----\n" in data or b"-----BEGIN EC PRIVATE KEY-----\n" in data:
+    if re.search(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----\r?\n", data):
         raise ValueError(f"unexpected private key in {name}")
     if name.endswith(".whl"):
         with zipfile.ZipFile(io.BytesIO(data)) as wheel:
             for item in wheel.namelist():
-                inspect(item, wheel.read(item))
+                inspect(item, wheel.read(item), certifi=path.name.startswith("certifi-"))
     return str(path)
 
 

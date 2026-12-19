@@ -14,7 +14,7 @@ The agent port accepts JSON over TLS 1.3 with per-host certificates: `POST /v1/e
 
 Use the [GitHub release assets](https://github.com/coldman07/SentinelForge/releases) or build from source. The first release candidate targets **x86-64**: Windows 10/11 or Linux with glibc 2.38+ for the agent, and **Python 3.14**, glibc 2.34+ and systemd 252+ for the mainframe. Rebuild on the target distribution for other Python versions. The archives contain no pre-enrolled identities. Review these instructions before starting a privileged installer.
 
-From a trusted checkout, pin `deploy/release.pub` independently of the release downloads. In `gateway/` use the following to stage one verified package in a new directory. Select `mainframe`, `windows-agent`, or `linux-agent` as needed:
+From a trusted checkout, pin `deploy/release.pub` independently of the release downloads. The SHA-256 of the public key file for this candidate (including its LF terminator) is `62ce771060566b27a79932937ebe1c0884b17b7480410c00a94433429499731f`. In `gateway/` use the following to stage one verified package in a new directory. Select `mainframe`, `windows-agent`, or `linux-agent` as needed:
 
 ```sh
 go run ./cmd/update-verify fetch v0.1.0-rc.1 mainframe ../deploy/release.pub ./staged
@@ -45,7 +45,9 @@ bash deploy/agent/linux/package.sh
 .\deploy\agent\windows\package.ps1
 ```
 
-For repeatable validation on a Linux build host, `python3 deploy/test-packages.py` runs the two Linux packages without installing anything. It uses temporary certificates, isolated Docker NATS, ClickHouse and OPA containers with random loopback ports, the agent's `--check`, and synthetic telemetry. It checks host binding, missing credentials, listener isolation, policy decisions, duplicate delivery, heartbeat storage, rules, correlation, pagination and totals. It reports loopback timings. It does not attach kernel probes. Docker is only used by this test and the development Compose stack.
+For repeatable validation on a Linux build host, `python3 deploy/test-packages.py` runs the two Linux packages without installing services. It uses temporary certificates, isolated Docker NATS, ClickHouse and OPA containers with random loopback ports, the agent's `--check`, and synthetic telemetry. It checks host binding, missing credentials, listener isolation, policy decisions, duplicate delivery, heartbeat storage, rules, correlation, pagination and totals. It reports loopback timings. It does not attach kernel probes. Docker is only used by this test and the development Compose stack.
+
+For maintainers: build Windows releases with a clean `CARGO_HOME` outside personal profile directories, since native C dependencies can embed compiler paths. After testing all three packages and reviewing the archive contents, run `python3 deploy/sign-release.py <tag> /secure/path/to/release.key` on the signing machine. This checks the archive structure, writes both checksum files and verifies the signature with `deploy/release.pub`. Publish the three archives and the two checksum files. Use separate keys for release signing and service enrollment.
 
 ## 2. Issue separate identities
 
@@ -63,7 +65,7 @@ bash deploy/issue-identity.sh agent "$pki/issuer" WORKSTATION01 "$pki/WORKSTATIO
 bash deploy/mainframe/issue-backend.sh "$pki/backend"
 ```
 
-Repeat the last command for each endpoint using a new directory. Transfer only the matching directory over a secure channel:
+Run `issue-backend.sh` once for the mainframe. Repeat the `issue-identity.sh agent` command for each endpoint with its own host ID and a fresh output directory. Transfer only the matching directory over a secure channel:
 
 - Mainframe: `server.key`, `server.crt`, `ca.crt` (trusted agent CA).
 - Each agent: `agent.key`, `agent.crt`, `ca.crt` (trusted server CA).
@@ -83,7 +85,7 @@ GRANT CREATE DATABASE, CREATE TABLE, ALTER, SELECT, INSERT ON sentinelforge.* TO
 
 Extract the **mainframe** archive into its own directory. Configure the dependencies **before** running `install.sh`:
 
-1. Run NATS with the included `nats.conf` (`nats-server -c /path/to/nats.conf`). Its service user needs write access to `/var/lib/nats/jetstream` and read access to its three identity files in `/etc/nats/tls/`. Size the JetStream storage limit for the workload. Set per-stream retention before the disk quota is reached.
+1. Run NATS with the included `nats.conf` (`nats-server -c /path/to/nats.conf`). Its service user needs write access to `/var/lib/nats/jetstream` and read access to its three identity files in `/etc/nats/tls/`. Size the JetStream storage limit for the workload. Set per-stream retention before the disk quota is reached. The sample authenticates clients with certificates; all workers share one NATS account with access to its subjects. Keep this broker dedicated to SentinelForge.
 2. Following account provisioning, put the ClickHouse identity in `/etc/clickhouse-server/tls/` and copy `clickhouse.xml` to `/etc/clickhouse-server/config.d/sentinelforge.xml`. This enables mandatory mTLS on 8444 and disables the default plaintext database ports. Keep private keys readable only by the corresponding service account. Restart both services. Use a TLS client for subsequent database administration.
 3. Copy `database.env.example` to a restricted file, set the password privately, then run the installer. It checks for the expected Python version, validates client certificates, checks the database TLS endpoint, and refuses to overwrite an existing installation.
 
