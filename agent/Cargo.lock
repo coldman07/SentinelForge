@@ -1240,6 +1240,7 @@ dependencies = [
 name = "sentinelforge-delivery"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "reqwest",
  "rusqlite",
  "serde_json",

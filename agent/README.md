@@ -79,5 +79,7 @@ restricted to the Windows service identity.
 
 After installing the Windows service, an elevated administrator can run
 `deploy/windows/harden-service.ps1` to enable a service SID and restart
-recovery. This does not provide kernel-level tamper protection; the M9 driver
-work remains open.
+recovery. The packaged service also checks its administrator-managed digest
+and version pin. See [endpoint upgrades](../deploy/README.md#6-signed-endpoint-upgrades).
+The optional [Windows image-load driver](sensors-windows/driver/README.md)
+has a separate signing and validation process. Built-in ETW works independently.

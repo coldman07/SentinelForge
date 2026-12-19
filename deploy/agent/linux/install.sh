@@ -5,8 +5,11 @@ set -euo pipefail
 [[ $EUID == 0 && $(uname -sm) == 'Linux x86_64' ]] || { echo 'Requires root on Linux x86-64' >&2; exit 1; }
 root=/etc/sentinelforge-agent
 binary=/usr/local/sbin/sentinelforge-agent
+updater=/usr/local/sbin/sf-update
 unit=/etc/systemd/system/sentinelforge-agent.service
-[[ ! -e $root && ! -e $binary && ! -e $unit ]] || { echo 'Existing installation; refusing to overwrite' >&2; exit 1; }
+for dest in "$root" "$binary" "$updater" "$unit"; do
+  [[ ! -e $dest && ! -L $dest ]] || { echo "Existing installation at $dest; refusing to overwrite" >&2; exit 1; }
+done
 here=$(cd "$(dirname "$0")" && pwd)
 trace=/sys/kernel/tracing/events/syscalls
 [[ -d $trace ]] || trace=/sys/kernel/debug/tracing/events/syscalls
@@ -20,8 +23,11 @@ export SF_GATEWAY_CERT_FILE="$2/agent.crt" SF_GATEWAY_KEY_FILE="$2/agent.key"
 "$here/sentinelforge-agent" --check
 install -d -m 700 "$root"
 install -m 600 "$2"/{ca.crt,agent.crt,agent.key} "$root/"
+install -m 600 "$here"/{release.pub,agent.json} "$root/"
 printf 'SF_GATEWAY_URL=%s\n' "$1" > "$root/sensor.env"
 install -Dm 755 "$here/sentinelforge-agent" "$binary"
+install -Dm 755 "$here/sf-update" "$updater"
+"$updater" check-installed
 install -m 644 "$here/sentinelforge-agent.service" "$unit"
 systemctl daemon-reload
 systemctl enable --now sentinelforge-agent.service

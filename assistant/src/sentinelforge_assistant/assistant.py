@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from . import transport
 from .tools import ReadOnlyEvidenceTools
 
 _CITATION = re.compile(r"\[([A-Za-z0-9._:-]{1,128})\]")
@@ -176,11 +177,12 @@ def from_environment() -> InvestigationAssistant:
         "SF_ASSISTANT_MODEL_URL", "http://127.0.0.1:11434/v1/chat/completions"
     )
     model = os.getenv("SF_ASSISTANT_MODEL", "qwen2.5:7b")
-    tools = ReadOnlyEvidenceTools(gateway_url=gateway)
+    tools = ReadOnlyEvidenceTools(gateway_url=gateway, client=transport.client("EVIDENCE", gateway, 10))
     return InvestigationAssistant(
         tools,
         model_url=model_url,
         model=model,
+        client=transport.client("MODEL", model_url, 60),
         api_key=os.getenv("SF_ASSISTANT_API_KEY"),
         audit_path=os.getenv("SF_ASSISTANT_AUDIT_PATH", "data/assistant-audit.jsonl"),
     )

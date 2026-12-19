@@ -12,15 +12,15 @@ The agent port accepts JSON over TLS 1.3 with per-host certificates: `POST /v1/e
 
 ## Download and verify a release
 
-Use the [GitHub release assets](https://github.com/coldman07/SentinelForge/releases) or build from source. The first release candidate targets **x86-64**: Windows 10/11 or Linux with glibc 2.38+ for the agent, and **Python 3.14**, glibc 2.34+ and systemd 252+ for the mainframe. Rebuild on the target distribution for other Python versions. The archives contain no pre-enrolled identities. Review these instructions before starting a privileged installer.
+Use the [GitHub release assets](https://github.com/coldman07/SentinelForge/releases) or build from source. This release candidate targets **x86-64**: Windows 10/11 or Linux with glibc 2.38+ for the agent, and **Python 3.14**, glibc 2.34+ and systemd 252+ for the mainframe. Rebuild on the target distribution for other Python versions. The archives contain no pre-enrolled identities. Review these instructions before starting a privileged installer.
 
 From a trusted checkout, pin `deploy/release.pub` independently of the release downloads. The SHA-256 of the public key file for this candidate (including its LF terminator) is `62ce771060566b27a79932937ebe1c0884b17b7480410c00a94433429499731f`. In `gateway/` use the following to stage one verified package in a new directory. Select `mainframe`, `windows-agent`, or `linux-agent` as needed:
 
 ```sh
-go run ./cmd/update-verify fetch v0.1.0-rc.1 mainframe ../deploy/release.pub ./staged
+go run ./cmd/update-verify fetch v0.1.0-rc.2 mainframe ../deploy/release.pub ./staged
 ```
 
-The command verifies the Ed25519 signature on `SHA256SUMS`, the requested tag, filename and digest before writing the archive. For offline verification download the archive, `SHA256SUMS` and `SHA256SUMS.json` into the same directory. Verify the checksum file with `go run ./cmd/update-verify verify SHA256SUMS ../deploy/release.pub SHA256SUMS.json` from `gateway/`, check the printed version, then compare `sha256sum <archive>` or `Get-FileHash <archive> -Algorithm SHA256` with the signed entry. When rotating keys, distribute the replacement public key through a trusted channel, allow both keys on separate lines during migration, and remove the old key after rollout. Keep private keys offline. Choose an approved tag explicitly; the tool does not enforce a minimum version or execute updates.
+The command verifies the Ed25519 signature on `SHA256SUMS`, the requested tag, filename and digest before writing the archive and both verification files. For offline verification download the archive, `SHA256SUMS` and `SHA256SUMS.json` into the same directory. Verify the checksum file with `go run ./cmd/update-verify verify SHA256SUMS ../deploy/release.pub SHA256SUMS.json` from `gateway/`, check the printed version, then compare `sha256sum <archive>` or `Get-FileHash <archive> -Algorithm SHA256` with the signed entry. Choose an approved tag explicitly. `fetch` only stages files; `apply` checks the installed version before upgrading an endpoint.
 
 ## 1. Build the packages independently
 
@@ -34,14 +34,14 @@ npm --prefix dashboard-ui ci
 npm --prefix dashboard-ui run build
 bash deploy/mainframe/package.sh
 
-# Linux agent only: x86-64, compiler/linker and the Aya toolchain.
+# Linux agent: x86-64, Go 1.22+, compiler/linker and the Aya toolchain.
 rustup toolchain install nightly --component rust-src
 cargo install bpf-linker --locked
 bash deploy/agent/linux/package.sh
 ```
 
 ```powershell
-# Windows agent only: x64 Rust MSVC, Visual Studio C++ Build Tools and Windows SDK.
+# Windows agent: Go 1.22+, x64 Rust MSVC, Visual Studio C++ Build Tools and Windows SDK.
 .\deploy\agent\windows\package.ps1
 ```
 
@@ -69,7 +69,7 @@ Run `issue-backend.sh` once for the mainframe. Repeat the `issue-identity.sh age
 
 - Mainframe: `server.key`, `server.crt`, `ca.crt` (trusted agent CA).
 - Each agent: `agent.key`, `agent.crt`, `ca.crt` (trusted server CA).
-- Backend: `backend/clients/` goes to the mainframe installer. Each of `backend/servers/{nats,clickhouse,opa}` goes only to that server's service account. NATS, ClickHouse and OPA have separate CAs. Each worker has a distinct NATS certificate. Gateway and event store have separate ClickHouse certificates. Only the gateway has an OPA identity.
+- Backend: `backend/clients/` goes to the mainframe installer. It contains all per-role credentials including the assistant and evidence listener keys. Each of `backend/servers/{nats,clickhouse,opa,model}` goes only to that server's service account. The six links use separate CAs. The five JetStream clients have distinct certificates. Gateway and event store have separate ClickHouse certificates. Only the gateway has an OPA identity.
 - Keep `issuer/ca.key` and `backend/issuers/` offline. The helper issues 90-day leaf certificates. Renew before expiry using new output directories and the same issuers. For example, use `bash deploy/issue-identity.sh client "$pki/backend/issuers/nats" detection "$pki/renewed-detection"`. Replace installed files with the original owners/permissions and restart the corresponding services. There is no automatic enrollment, renewal or revocation service. Treat a lost key as an incident.
 
 ## 3. Install the mainframe
@@ -109,7 +109,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 analyst@sf.example.org
 
 `/healthz` checks the gateway process. `/readyz` also checks the JetStream event-store consumer registration and access to the four ClickHouse tables. Verify each worker independently: registration persists while a worker is down.
 
-The read-only assistant is optional. Configure a local OpenAI-compatible model using `SF_ASSISTANT_MODEL_URL` and `SF_ASSISTANT_MODEL` in `assistant.env`, then `sudo systemctl enable --now sentinelforge@assistant.service`. The assistant and model use local HTTP by default. Keep both listeners local. See [assistant settings](../assistant/README.md).
+The read-only assistant is optional. Native services require mutual TLS 1.3 on all three assistant links: gateway to assistant (`127.0.0.1:8090`), assistant to the gateway's read-only evidence API (`127.0.0.1:8445`), and assistant to a local OpenAI-compatible model (`https://127.0.0.1:11434/v1/chat/completions`). Configure the model server or a dedicated TLS terminator with `backend/servers/model` and require client certificates from its CA. Set `SF_ASSISTANT_MODEL_URL` and `SF_ASSISTANT_MODEL` in `assistant.env` as needed, then `sudo systemctl enable --now sentinelforge@assistant.service`. Keep all three listeners local. The bundled lab Compose profile still uses HTTP. See [assistant settings](../assistant/README.md).
 
 Control writes are disabled by default. Policy approvals need a separately managed OPA instance. Place the OPA identity in `/etc/opa/tls/` and use the following command under a dedicated account. `opa-authz.rego` restricts the gateway certificate subject to the decision endpoint. Response requests are audited only. See [control-plane configuration](../gateway/README.md).
 
@@ -151,3 +151,26 @@ The service reads `/etc/sentinelforge-agent/` and runs `/usr/local/sbin/sentinel
 4. Tune the bundled example rules and UEBA baseline before using alerts for operational decisions. Seed UEBA with trusted data if available. The default warm-up learns incoming activity. Incident correlation keeps a bounded in-memory history.
 
 Stop collection with `sudo systemctl disable --now sentinelforge-agent` or `Stop-Service SentinelForgeWindowsSensor` followed by `Set-Service SentinelForgeWindowsSensor -StartupType Disabled`. Stop the mainframe with `sudo systemctl disable --now sentinelforge.target`; separately disable the optional assistant if enabled. The installers refuse to overwrite existing installations. Retain a versioned copy of the previous binaries, identity and configuration before a manual upgrade or rollback. Service removal and evidence deletion are separate administrative operations.
+
+## 6. Signed endpoint upgrades
+
+New installations from `v0.1.0-rc.2` include `sf-update`, `release.pub` and `agent.json`. The installer protects the key and version/digest pin with the same permissions as the endpoint identity. On Linux the configuration lives under `/etc/sentinelforge-agent`; on Windows it lives under `%ProgramFiles%\SentinelForge Agent`. Linux verifies the executable before service launch. Both agents verify their pin at startup, repeat the check every minute, and flag degradation on a later mismatch. Administrators retain control of the service and its trust files. These controls assume a trusted OS and administrators.
+
+Use `fetch` on a trusted staging host for the desired **newer** agent tag. Transfer the resulting three files together to a protected directory on the endpoint. Start with a canary group. With the service healthy and running, apply the staged release using the **installed** updater. Set `TAG` to the approved version and `STAGED` to the directory:
+
+```bash
+sudo /usr/local/sbin/sf-update check-installed
+sudo /usr/local/sbin/sf-update apply "$TAG" "$STAGED"
+```
+
+```powershell
+$tool = "$env:ProgramFiles\SentinelForge Agent\sf-update.exe"
+& $tool check-installed
+& $tool apply $env:TAG $env:STAGED
+```
+
+`apply` checks the current executable and only accepts a strictly higher semantic version, including numeric release candidate ordering. It verifies the staged metadata against the installed key and reads only the platform sensor from the verified archive. It records a recovery copy, stops the service, replaces the executable and pin, and starts the service. Within 30 seconds the new version must report kernel readiness with the matching service PID for five consecutive seconds. Otherwise the updater restores the previous binary and pin, restarts it, and exits with an error. If interrupted, use the installed `sf-update recover` as administrator and check the service and dashboard. Recovery requires the pending transaction and matching previous digest. A completed rollout cannot be downgraded using `apply`.
+
+Check the first new heartbeat, queue depth, drop count and test events before deploying to more hosts. A local readiness marker does not prove delivery. A host may miss events during a restart. Roll out changes to the updater, service configuration, drivers and mainframe separately under change control. For signing-key rotation distribute the next public key independently to each protected `release.pub`, allow both keys on separate lines during migration, then remove the retired key. No downloaded file can replace the installed trust list.
+
+**RC1 migration:** the first candidate predates these pins and the additional backend identities. Use a fresh installation with newly provisioned service credentials for this pilot. Preserve the old configuration and evidence and drain endpoint queues before retiring any RC1 service.

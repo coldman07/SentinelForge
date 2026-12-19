@@ -1,5 +1,5 @@
 // update-verify signs release manifests and verifies signatures and artifact digests.
-// It deliberately does not install or execute an artifact.
+// Only the explicit local apply/recover subcommands change an installed agent.
 package main
 
 import (
@@ -34,6 +34,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "apply" || args[0] == "recover" || args[0] == "check-installed") {
+		return manage(args)
+	}
 	if len(args) == 5 && args[0] == "fetch" {
 		return fetch(args[1], args[2], args[3], args[4])
 	}
@@ -48,7 +51,7 @@ func run(args []string) error {
 		return writeNew(args[2], []byte(base64.StdEncoding.EncodeToString(publicKey)+"\n"), 0644)
 	}
 	if len(args) < 4 {
-		return errors.New("usage: update-verify verify <artifact> <public-key-base64-file> <manifest.json> | sign <artifact> <version> <private-key-base64-file> <manifest.json>")
+		return errors.New("usage: update-verify fetch TAG TARGET KEYS DIR | verify FILE KEYS MANIFEST | sign FILE TAG PRIVATE_KEY MANIFEST | apply TAG DIR | check-installed | recover")
 	}
 	action, artifactPath := args[0], args[1]
 	artifact, err := os.ReadFile(artifactPath)

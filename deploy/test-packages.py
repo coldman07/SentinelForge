@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import datetime as dt
+import http.server
 import json
+import math
 import os
 import secrets
 import socket
@@ -12,6 +15,7 @@ import ssl
 import subprocess as sp
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -63,7 +67,96 @@ def wait_for(check, message):
     raise RuntimeError(message)
 
 
-def main(work):
+@contextlib.contextmanager
+def model_fixture(identity):
+    """An mTLS chat-completions fixture that cites the first actual evidence ID."""
+
+    class Model(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            evidence = json.loads(request["messages"][-1]["content"])["evidence"]
+            citation = evidence[0]["event_id"]
+            body = json.dumps({"choices": [{"message": {"content": f"Test [{citation}]"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(identity / "server.crt", identity / "server.key")
+    ctx.load_verify_locations(cafile=identity / "ca.crt")
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"https://127.0.0.1:{server.server_port}/v1/chat/completions"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def benchmark(seconds, event, send_batch, get):
+    """Sequential batches with one expected marker each; time through visible evidence."""
+    ack, visible = [], []
+    expected = set()
+    benchmark_seed_ids = {a["event_id"] for a in get("/alerts")}
+    assert len(benchmark_seed_ids) == 2
+    began = time.perf_counter()
+    while time.perf_counter() - began < seconds:
+        batch = [
+            dict(event, event_id=str(uuid.uuid4()), timestamp=dt.datetime.now(dt.UTC).isoformat())
+            for _ in range(32)
+        ]
+        batch[-1]["process"] = dict(event["process"], command_line="test --sentinelforge-demo-marker")
+        marker = batch[-1]["event_id"]
+        expected.add(marker)
+        tick = time.perf_counter()
+        send_batch(batch)
+        ack.append(time.perf_counter() - tick)
+        wait_for(
+            lambda marker=marker: any(a["event_id"] == marker for a in get("/alerts?limit=10")),
+            "batch marker",
+        )
+        visible.append(time.perf_counter() - tick)
+    elapsed = time.perf_counter() - began
+    total = 32 * len(expected)
+    wait_for(lambda: get("/overview")["hosts"][0]["events"] == total + 122, "benchmark storage")
+    # Compare the full marker IDs to the resulting alerts to catch extra matches.
+    observed = set()
+    for offset in range(0, total + 3, 100):
+        page = get(f"/alerts?offset={offset}")
+        observed.update(a["event_id"] for a in page)
+        if len(page) < 100:
+            break
+    assert observed == expected | benchmark_seed_ids, (len(observed), len(expected) + 2)
+
+    def percentiles(values):
+        ordered = sorted(values)
+        return {
+            f"p{n}": round(ordered[math.ceil(n * len(ordered) / 100) - 1] * 1000, 1) for n in (50, 95, 99)
+        }
+
+    print(
+        json.dumps(
+            {
+                "events": total,
+                "markers": len(expected),
+                "elapsed_seconds": round(elapsed, 2),
+                "events_per_second": round(total / elapsed, 1),
+                "ack_ms": percentiles(ack),
+                "visible_ms": percentiles(visible),
+                "poll_interval_ms": 250,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+def main(work, seconds):
     server, agent = work / "mainframe", work / "endpoint"
     unpack("mainframe", server)
     unpack("agent", agent)
@@ -113,6 +206,8 @@ def main(work):
     db_tls.minimum_version = ssl.TLSVersion.TLSv1_3
     db_tls.load_cert_chain(db_identity / "client.crt", db_identity / "client.key")
     with contextlib.ExitStack() as stack:
+        assistant, evidence = port(), port()
+        model_url = stack.enter_context(model_fixture(pki / "servers/model"))
         bus = stack.enter_context(
             container(
                 "nats:2.14.9-alpine",
@@ -164,6 +259,11 @@ def main(work):
             "SF_NATS_URL": f"tls://{bus}",
             "SF_MTLS_REQUIRED": "true",
             "SF_OPA_URL": f"https://{opa}",
+            "SF_EVIDENCE_ADDR": evidence,
+            "SF_ASSISTANT_ADDR": assistant,
+            "SF_ASSISTANT_URL": f"https://{assistant}",
+            "SF_ASSISTANT_MODEL_URL": model_url,
+            "SF_GATEWAY_URL": f"https://{evidence}",
             "SF_CONTROL_TOKENS_JSON": json.dumps({token: {"id": "test", "role": "analyst"}}),
             "SF_AGENT_ADDR": ingress,
             "SF_GATEWAY_ADDR": console,
@@ -178,9 +278,11 @@ def main(work):
             service_env = env.copy()
             for folder in (pki / "clients" / (role or binary.name)).iterdir():
                 prefix = "SF_" + folder.name.upper()
-                for setting, file in (("CA", "ca.crt"), ("CERT", "client.crt"), ("KEY", "client.key")):
+                leaf = "server" if (folder / "server.key").exists() else "client"
+                for setting, file in (("CA", "ca.crt"), ("CERT", f"{leaf}.crt"), ("KEY", f"{leaf}.key")):
                     service_env[f"{prefix}_{setting}_FILE"] = folder / file
             proc = sp.Popen([binary], env=service_env, cwd=work)
+
             def shutdown():
                 proc.terminate()
                 try:
@@ -243,6 +345,7 @@ def main(work):
             launch(server / "bin/detection"),
             launch(venv / "sentinelforge-m6-worker", "correlation"),
             launch(venv / "sentinelforge-ueba", "ueba"),
+            launch(venv / "sentinelforge-assistant", "assistant"),
         ]
         sp.run(
             [agent / "sentinelforge-agent", "--check"],
@@ -318,6 +421,29 @@ def main(work):
         wait_for(lambda: len(get("/incidents")) == 1, "correlation pipeline")
         assert len(get("/events?group=process&hours=24&q=marker")) == 2
         assert get("/incidents")[0]["incident"]["incident"]["alert_count"] == 2
+        investigation = urllib.request.Request(
+            base + "/assistant/investigate",
+            json.dumps({"question": "marker", "event_id": event["event_id"]}).encode(),
+            {"Content-Type": "application/json"},
+        )
+
+        def cited():
+            with urllib.request.urlopen(investigation, timeout=5) as response:
+                return any(c["event_id"] == event["event_id"] for c in json.load(response)["citations"])
+
+        wait_for(cited, "assistant, evidence and model mutual TLS")
+        for address, role in [(assistant, "assistant"), (evidence, "evidence")]:
+            folder = pki / "clients" / ("gateway" if role == "assistant" else "assistant") / role
+            try:
+                urllib.request.urlopen(
+                    f"https://{address}/healthz",
+                    context=ssl.create_default_context(cafile=folder / "ca.crt"),
+                    timeout=3,
+                )
+            except (ssl.SSLError, ConnectionResetError):
+                pass
+            else:
+                raise AssertionError(f"missing client certificate accepted at {role}")
         overview = get("/overview")
         assert overview["host_count"] == 1 and overview["hosts"][0]["events"] == 2
         # More than one API page, from a single consistent baseline.
@@ -338,10 +464,18 @@ def main(work):
             f"120 events acknowledged in {ack_seconds:.3f}s, visible in {stored_seconds:.3f}s"
         )
         print(
-            "PASS: readiness, host binding, heartbeat, mTLS isolation, deduplication, storage, detection, correlation and overview"
+            "PASS: readiness, host binding, heartbeat, mTLS isolation, assistant citations, deduplication, storage, detection, correlation and overview"
         )
+        if seconds:
+            benchmark(seconds, event, lambda batch: send(batch, url + "/batch"), get)
+            assert all(p.poll() is None for p in workers)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark-seconds", type=int, default=0)
+    options = parser.parse_args()
+    if not 0 <= options.benchmark_seconds <= 3600:
+        parser.error("benchmark duration must be 0–3600 seconds")
     with tempfile.TemporaryDirectory() as d:
-        main(Path(d))
+        main(Path(d), options.benchmark_seconds)

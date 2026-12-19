@@ -1,0 +1,183 @@
+"""Native service test for disposable GitHub-hosted runners, using loopback only."""
+
+import http.server
+import json
+import os
+import platform
+import shutil
+import socket
+import ssl
+import subprocess as sp
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
+
+
+def issue(work, host):
+    tool = shutil.which("openssl") or r"C:\Program Files\Git\usr\bin\openssl.exe"
+
+    def openssl(*args):
+        sp.run([tool, *args], cwd=work, check=True, stdout=sp.DEVNULL, stderr=sp.PIPE)
+
+    key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
+    openssl(
+        "req",
+        "-x509",
+        *key,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=test",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+    )
+    for idx, role in enumerate(("server", "agent"), 1):
+        usage = "serverAuth" if role == "server" else "clientAuth"
+        san = "IP:127.0.0.1" if role == "server" else "URI:urn:sentinelforge:host:" + host
+        (work / "ext").write_text(
+            f"extendedKeyUsage={usage}\nsubjectAltName={san}\nbasicConstraints=CA:FALSE\n"
+        )
+        openssl("req", "-new", *key, "-subj", "/CN=" + role, "-keyout", role + ".key", "-out", "req.csr")
+        openssl(
+            "x509",
+            "-req",
+            "-in",
+            "req.csr",
+            "-CA",
+            "ca.crt",
+            "-CAkey",
+            "ca.key",
+            "-set_serial",
+            str(idx),
+            "-extfile",
+            "ext",
+            "-days",
+            "1",
+            "-out",
+            role + ".crt",
+        )
+
+
+def exercise(work):
+    # Do not print, upload or retain any event bodies. Match only the workload.
+    host = os.environ["COMPUTERNAME"] if WINDOWS else Path("/etc/machine-id").read_text().strip()
+    issue(work, host)
+    observed = {kind: threading.Event() for kind in ("heartbeat", "process", "file", "network")}
+    version = (ROOT / "agent/VERSION").read_text().strip()
+    name = "whoami.exe" if WINDOWS else "/usr/bin/id"
+    probe = work / "sf-test-marker.txt"
+
+    class Receiver(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, code):
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            valid = self.path == "/healthz" and self.headers.get("X-SentinelForge-Host") == host
+            self.reply(204 if valid else 403)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1048576:
+                self.reply(400)
+                return
+            data = json.loads(self.rfile.read(length))
+            if self.path == "/v1/heartbeat":
+                if data["host_id"] == host and data["version"] == version:
+                    observed["heartbeat"].set()
+                self.reply(204)
+                return
+            for item in data if isinstance(data, list) else [data]:
+                if item["host"]["host_id"] != host:
+                    self.reply(403)
+                    return
+                if item.get("process", {}).get("path", "").lower().endswith(name):
+                    observed["process"].set()
+                if item.get("file", {}).get("path", "").lower().endswith(probe.name):
+                    observed["file"].set()
+                if item.get("network", {}).get("remote_port") == port:
+                    observed["network"].set()
+            self.reply(202)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server, socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(3)
+        port = listener.getsockname()[1]
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(work / "server.crt", work / "server.key")
+        ctx.load_verify_locations(cafile=work / "ca.crt")
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"https://127.0.0.1:{server.server_port}/v1/events"
+        pkg = work / "package"
+        pkg.mkdir()
+        if WINDOWS:
+            with zipfile.ZipFile(ROOT / "release/sentinelforge-agent-windows-x86_64.zip") as archive:
+                archive.extractall(pkg)
+            install = [
+                "powershell",
+                "-NoProfile",
+                "-File",
+                pkg / "install.ps1",
+                "-GatewayUrl",
+                url,
+                "-IdentityDir",
+                work,
+            ]
+            stop = [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Stop-Service SentinelForgeWindowsSensor -ErrorAction Stop",
+            ]
+        else:
+            sp.run(
+                ["tar", "xzf", ROOT / "release/sentinelforge-agent-linux-x86_64.tar.gz", "-C", pkg],
+                check=True,
+            )
+            install = ["sudo", "bash", pkg / "install.sh", url, work]
+            stop = ["sudo", "systemctl", "stop", "sentinelforge-agent"]
+        try:
+            sp.run(install, check=True, timeout=90)
+            if not observed["heartbeat"].wait(45):
+                raise RuntimeError("missing authenticated heartbeat")
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline and not all(v.is_set() for v in observed.values()):
+                sp.run([name], check=True, stdout=sp.DEVNULL)
+                probe.write_text("sentinelforge service test\n")
+                with socket.create_connection(("127.0.0.1", port), timeout=3):
+                    conn, _ = listener.accept()
+                    conn.close()
+                time.sleep(1)
+            results = {k: v.is_set() for k, v in observed.items()}
+            print(platform.system(), "native service", results, flush=True)
+            if not all(results.values()):
+                raise RuntimeError("incomplete native coverage")
+        finally:
+            sp.run(stop, check=True, timeout=60)
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("SF_TEST_RUNNER") != "github-hosted":
+        raise SystemExit("This test installs services. Use a disposable GitHub-hosted runner.")
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(Path(tmp))

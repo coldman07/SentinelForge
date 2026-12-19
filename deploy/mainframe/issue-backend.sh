@@ -8,13 +8,20 @@ issue=$here/issue-identity.sh
 [[ -f $issue ]] || issue=$here/../issue-identity.sh
 mkdir -m 700 "$1"
 mkdir "$1"/{issuers,servers,clients}
-for backend in nats clickhouse opa; do
+for backend in nats clickhouse opa assistant evidence model; do
   ca="$1/issuers/$backend"
   bash "$issue" init "$ca"
-  bash "$issue" server "$ca" 127.0.0.1 "$1/servers/$backend"
-  for role in gateway event-store detection ueba correlation; do
+  case "$backend" in
+    assistant) destination="$1/clients/assistant/assistant" ;;
+    evidence) destination="$1/clients/gateway/evidence" ;;
+    *) destination="$1/servers/$backend" ;;
+  esac
+  mkdir -p "$(dirname "$destination")"
+  bash "$issue" server "$ca" 127.0.0.1 "$destination"
+  for role in gateway event-store detection ueba correlation assistant; do
     case "$backend/$role" in
-      nats/*|clickhouse/gateway|clickhouse/event-store|opa/gateway)
+      nats/assistant) continue ;;
+      nats/*|clickhouse/gateway|clickhouse/event-store|opa/gateway|assistant/gateway|evidence/assistant|model/assistant)
         mkdir -p "$1/clients/$role"
         bash "$issue" client "$ca" "$role" "$1/clients/$role/$backend"
         ;;

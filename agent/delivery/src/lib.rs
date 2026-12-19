@@ -1,4 +1,5 @@
 //! Both sensors keep network I/O off the kernel event processing threads.
+mod integrity;
 mod spool;
 use reqwest::{Certificate, Identity, StatusCode, Url, blocking::Client, redirect, tls};
 use spool::Spool;
@@ -15,6 +16,9 @@ use std::{
 };
 
 pub const LOCAL_URL: &str = "http://127.0.0.1:8080/v1/events";
+pub fn version() -> &'static str {
+    include_str!("../../VERSION").trim()
+}
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 struct Gateway {
@@ -155,6 +159,10 @@ impl EventSender {
     /// Enable heartbeats only after the primary kernel sessions have attached.
     pub fn ready(&self, host: &str, version: &str) {
         let _ = self.stats.identity.set((host.into(), version.into()));
+        if let Err(error) = integrity::signal_ready() {
+            eprintln!("could not record sensor readiness: {error}");
+            self.degraded();
+        }
     }
 
     pub fn degraded(&self) {
@@ -167,6 +175,7 @@ pub fn start(
     running: Arc<AtomicBool>,
 ) -> io::Result<(EventSender, JoinHandle<()>)> {
     let gateway = configured_gateway(endpoint)?;
+    integrity::verify_installed()?;
     let path = env::var_os("SF_SPOOL_PATH").map(PathBuf::from);
     if let Some(file) = &path
         && (!file.is_absolute() || file.is_symlink())
@@ -247,12 +256,21 @@ fn forward(
     stats: Arc<Stats>,
 ) {
     let mut next_heartbeat = Instant::now();
+    let mut next_integrity_check = Instant::now() + Duration::from_secs(60);
     let mut retry_at = Instant::now();
     let mut backoff = 1;
     let mut singles = 0;
     let mut delivered = 0u64;
     let secure = gateway.url.scheme() == "https";
     while running.load(Ordering::Acquire) {
+        if Instant::now() >= next_integrity_check {
+            if let Err(error) = integrity::verify_installed() {
+                // Preserve the existing process to keep reporting evidence.
+                eprintln!("sensor integrity check failed: {error}");
+                stats.degraded.store(true, Ordering::Relaxed);
+            }
+            next_integrity_check = Instant::now() + Duration::from_secs(60);
+        }
         if secure
             && Instant::now() >= next_heartbeat
             && let Some((host, version)) = stats.identity.get()

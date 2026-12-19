@@ -1,0 +1,38 @@
+; Optional demand-start kernel image telemetry provider, Windows x64.
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %Provider%
+DriverVer = 12/19/2026,0.1.0.2
+CatalogFile = SentinelForgeImage.cat
+PnpLockdown = 1
+
+[DefaultInstall.NTamd64]
+CopyFiles = ImageFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = SentinelForgeImage,0x00000000,ImageService
+
+[ImageService]
+DisplayName = %DisplayName%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\SentinelForgeImage.sys
+
+[DestinationDirs]
+ImageFiles = 13
+
+[ImageFiles]
+SentinelForgeImage.sys
+
+[SourceDisksFiles]
+SentinelForgeImage.sys = 1
+
+[SourceDisksNames]
+1 = %DisplayName%
+
+[Strings]
+Provider = "SentinelForge"
+DisplayName = "SentinelForge Kernel Image Telemetry"

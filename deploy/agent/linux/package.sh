@@ -11,6 +11,12 @@ cargo build --quiet --manifest-path agent/sensors-linux/Cargo.toml --release --l
 rm "$tmp/rustc"
 install -m 755 "$CARGO_TARGET_DIR/release/sentinelforge-process" "$tmp/sentinelforge-agent"
 install -m 755 deploy/agent/linux/install.sh "$tmp/"
-install -m 644 deploy/agent/linux/sentinelforge-agent.service deploy/README.md LICENSE "$tmp/"
+install -m 644 deploy/agent/linux/sentinelforge-agent.service deploy/README.md deploy/release.pub LICENSE "$tmp/"
+printf '{"version":"%s","sha256":"%s"}\n' \
+  "$(tr -d '\r\n' <agent/VERSION)" "$(sha256sum "$tmp/sentinelforge-agent" | cut -d' ' -f1)" >"$tmp/agent.json"
+(
+  cd gateway
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$tmp/sf-update" ./cmd/update-verify
+)
 mkdir -p release
 tar --owner=0 --group=0 -C "$tmp" -czf release/sentinelforge-agent-linux-x86_64.tar.gz .

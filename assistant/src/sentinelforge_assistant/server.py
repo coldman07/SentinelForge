@@ -7,10 +7,12 @@ import hmac
 import ipaddress
 import logging
 import os
+import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
+from . import transport
 from .assistant import from_environment
 
 LOG = logging.getLogger("sentinelforge.assistant")
@@ -92,7 +94,27 @@ def main() -> int:
     if not is_loopback and not token:
         assistant.close()
         raise ValueError("set SF_ASSISTANT_BEARER_TOKEN before binding outside loopback")
-    server = ThreadingHTTPServer((host or "127.0.0.1", int(port)), Handler)
+    tls = transport.context("ASSISTANT", server=True) if transport.required() else None
+
+    class Server(ThreadingHTTPServer):
+        def finish_request(self, request, client_address):
+            if tls is not None:
+                try:
+                    request.do_handshake()
+                except (ssl.SSLError, TimeoutError, ConnectionError) as error:
+                    LOG.warning("Rejected assistant TLS handshake: %s", error)
+                    return
+            super().finish_request(request, client_address)
+
+        def get_request(self):
+            conn, peer = super().get_request()
+            conn.settimeout(10)
+            if tls is not None:
+                # Handshake on the worker thread, with a deadline.
+                conn = tls.wrap_socket(conn, server_side=True, do_handshake_on_connect=False)
+            return conn, peer
+
+    server = Server((host or "127.0.0.1", int(port)), Handler)
     LOG.info("assistant listening on %s (read-only)", address)
     try:
         server.serve_forever(poll_interval=0.5)

@@ -52,3 +52,12 @@ The assistant exposes no write tools or response actions. It can retrieve only
 the gateway's bounded recent event, alert, and incident lists. Returned citations
 are checked against the retrieved event IDs; unsupported citation IDs are
 reported separately. If no matching evidence is found, the model is not called.
+
+## Native mutual TLS
+
+The [native deployment guide](../deploy/README.md) covers service identities.
+With `SF_MTLS_REQUIRED=true`, the assistant requires a client certificate
+on its server port and HTTPS with independent client credentials for the
+evidence and model URLs. The systemd unit supplies `SF_ASSISTANT_*`,
+`SF_EVIDENCE_*` and `SF_MODEL_*` certificate settings. The HTTP examples
+above describe the development stack.

@@ -109,6 +109,10 @@ func NewHandlerWithData(publisher Publisher, eventReader EventReader, alertReade
 }
 
 func NewHandlerWithServices(publisher Publisher, eventReader EventReader, alertReader AlertReader, incidentReader IncidentReader) http.Handler {
+	return NewConsole(publisher, eventReader, alertReader, incidentReader, &http.Client{Timeout: 90 * time.Second})
+}
+
+func NewConsole(publisher Publisher, eventReader EventReader, alertReader AlertReader, incidentReader IncidentReader, assistant *http.Client) http.Handler {
 	assistantURL := os.Getenv("SF_ASSISTANT_URL")
 	if assistantURL == "" {
 		assistantURL = "http://127.0.0.1:8090"
@@ -119,7 +123,7 @@ func NewHandlerWithServices(publisher Publisher, eventReader EventReader, alertR
 		alertReader:     alertReader,
 		incidentReader:  incidentReader,
 		assistantURL:    strings.TrimRight(assistantURL, "/"),
-		assistantClient: &http.Client{Timeout: 90 * time.Second},
+		assistantClient: assistant,
 	}
 	h.sensors, _ = eventReader.(SensorStore)
 	mux := http.NewServeMux()
@@ -138,6 +142,16 @@ func NewHandlerWithServices(publisher Publisher, eventReader EventReader, alertR
 		mux.HandleFunc("POST /v1/events", h.ingest)
 	}
 	controlplane.NewFromEnv().Mount(mux)
+	return mux
+}
+
+// The assistant's certificate grants read access only to these three APIs.
+func NewEvidenceHandler(events EventReader, alerts AlertReader, incidents IncidentReader) http.Handler {
+	h := &Handler{eventReader: events, alertReader: alerts, incidentReader: incidents}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", h.events)
+	mux.HandleFunc("GET /v1/alerts", h.alerts)
+	mux.HandleFunc("GET /v1/incidents", h.incidents)
 	return mux
 }
 

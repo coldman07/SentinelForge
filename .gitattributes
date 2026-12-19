@@ -4,4 +4,6 @@
 *.env.example text eol=lf
 *.conf text eol=lf
 *.pub text eol=lf
+agent/VERSION text eol=lf
+*.inf text eol=crlf
 *.woff2 binary

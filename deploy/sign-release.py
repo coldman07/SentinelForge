@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 import re
 import subprocess
 import tarfile
@@ -66,6 +67,7 @@ def checksum(name):
     if name.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             files = [inspect(item, archive.read(item)) for item in archive.namelist()]
+            check_agent(archive.read, "sentinelforge-windows-sensor.exe", "sf-update.exe")
     else:
         with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
             files = []
@@ -75,9 +77,29 @@ def checksum(name):
                 if not item.isfile():
                     raise ValueError(f"unexpected archive entry: {item.name}")
                 files.append(inspect(item.name, archive.extractfile(item).read()))
+            if name.startswith("sentinelforge-agent-"):
+                check_agent(
+                    lambda entry: archive.extractfile("./" + entry).read(),
+                    "sentinelforge-agent",
+                    "sf-update",
+                )
     if len(set(files)) != len(files) or not (ASSETS[name] | {"README.md", "LICENSE"}).issubset(files):
         raise ValueError(f"missing or duplicate files: {name}")
     return f"{hashlib.sha256(blob).hexdigest()}  {name}\n"
+
+
+def check_agent(read, sensor, updater):
+    expected = {
+        "version": (ROOT / "agent/VERSION").read_text().strip(),
+        "sha256": hashlib.sha256(read(sensor)).hexdigest(),
+    }
+    if (
+        json.loads(read("agent.json")) != expected
+        or read("release.pub") != (ROOT / "deploy/release.pub").read_bytes()
+    ):
+        raise ValueError("agent pin or release key mismatch")
+    if not read(updater):
+        raise ValueError("empty update utility")
 
 
 def main():
@@ -85,6 +107,8 @@ def main():
     parser.add_argument("tag")
     parser.add_argument("signing_key", type=Path)
     args = parser.parse_args()
+    if args.tag != (ROOT / "agent/VERSION").read_text().strip():
+        raise ValueError("release tag differs from agent/VERSION")
     key = args.signing_key.resolve(strict=True)
     if key.is_relative_to(ROOT):
         raise ValueError("keep the private signing key outside the repository")

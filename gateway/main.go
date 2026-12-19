@@ -8,11 +8,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/coldman07/SentinelForge/gateway/internal/bus"
 	"github.com/coldman07/SentinelForge/gateway/internal/ingest"
 	"github.com/coldman07/SentinelForge/gateway/internal/store"
+	"github.com/coldman07/SentinelForge/gateway/internal/transporttls"
 )
 
 func main() {
@@ -56,7 +58,37 @@ func main() {
 	if agentAddr != "" {
 		consolePublisher = nil
 	}
-	console := ingest.NewHandlerWithServices(consolePublisher, clickHouseStore, clickHouseStore, clickHouseStore)
+	assistant := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if evidenceAddr := os.Getenv("SF_EVIDENCE_ADDR"); evidenceAddr != "" {
+		host, _, err := net.SplitHostPort(evidenceAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() || !strings.HasPrefix(os.Getenv("SF_ASSISTANT_URL"), "https://") {
+			log.Fatal("private evidence endpoint requires a numeric loopback address and an HTTPS assistant")
+		}
+		identity := func(prefix string) *tls.Config {
+			cfg, err := transporttls.ClientConfig(os.Getenv(prefix+"_CA_FILE"), os.Getenv(prefix+"_CERT_FILE"), os.Getenv(prefix+"_KEY_FILE"))
+			if err != nil || cfg == nil || len(cfg.Certificates) != 1 {
+				log.Fatalf("incomplete %s mutual TLS identity: %v", prefix, err)
+			}
+			return cfg
+		}
+		transport := transporttls.HTTPTransport(identity("SF_ASSISTANT"))
+		transport.Proxy = nil
+		assistant.Transport = transport
+		id := identity("SF_EVIDENCE")
+		evidence := &http.Server{
+			Addr: evidenceAddr, Handler: ingest.NewEvidenceHandler(clickHouseStore, clickHouseStore, clickHouseStore),
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: id.RootCAs, Certificates: id.Certificates},
+		}
+		go func() {
+			if err := evidence.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				log.Fatal(err)
+			}
+		}()
+	} else if os.Getenv("SF_ASSISTANT_CERT_FILE") != "" || os.Getenv("SF_ASSISTANT_CA_FILE") != "" || os.Getenv("SF_ASSISTANT_KEY_FILE") != "" {
+		log.Fatal("assistant TLS credentials require SF_EVIDENCE_ADDR")
+	}
+	console := ingest.NewConsole(consolePublisher, clickHouseStore, clickHouseStore, clickHouseStore, assistant)
 	server := &http.Server{
 		Addr: address,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

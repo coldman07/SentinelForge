@@ -33,6 +33,7 @@ use std::{
 };
 
 const KERNEL_PROCESS_PROVIDER: &str = "22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716";
+const IMAGE_PROVIDER: &str = "5714ef98-c13d-48d0-94e3-1a271f7dc192";
 const PROCESS_START_EVENT_ID: u16 = 1;
 const PROCESS_KEYWORD: u64 = 0x10;
 const FILE_CREATE_EVENT_ID: u16 = 32;
@@ -150,9 +151,31 @@ where
             )
         })
         .build();
+    // Enabling the provider is harmless on systems without the optional driver.
+    let image_sender = event_sender.clone();
+    let image_provider = Provider::by_guid(IMAGE_PROVIDER)
+        .any(1)
+        .add_callback(move |record, schemas| {
+            if record.event_name() != "KernelImageLoad" {
+                return;
+            }
+            let Ok(schema) = schemas.event_schema(record) else {
+                return;
+            };
+            let parser = Parser::create(record, &schema);
+            let Ok(path) = parser.try_parse::<String>("Path") else {
+                return;
+            };
+            let truncated = parser.try_parse::<u32>("Truncated").unwrap_or(1) != 0;
+            if let Some(json) = kernel_image_event(HOST.get().unwrap(), &path, truncated) {
+                let _ = image_sender.try_send(json);
+            }
+        })
+        .build();
     let trace = UserTrace::new()
         .named(String::from("SentinelForgeWindowsProcess"))
         .enable(provider)
+        .enable(image_provider)
         .start_and_process()
         .map_err(|error| format!("start Windows process ETW trace: {error:?}"))?;
 
@@ -186,6 +209,40 @@ where
         .join()
         .map_err(|_| io::Error::other("gateway event publisher thread panicked"))?;
     Ok(())
+}
+
+fn kernel_image_event(host: &Host, path: &str, truncated: bool) -> Option<String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).ok()?;
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("unknown");
+    Some(serde_json::json!({
+        "schema_version":SCHEMA_VERSION, "event_id":uuid_v4_from_random(random),
+        "timestamp":wall_clock_timestamp()?, "host":host,
+        "category":"service","action":"driver_load",
+        "service":{"name":name,"state":"loaded","executable_path":path,"path_truncated":truncated},
+        "raw":{"source":"ETW","provider":"SentinelForge-Kernel-Image"}
+    }).to_string())
+}
+
+#[test]
+fn kernel_image_load_keeps_device_path_and_provider() {
+    let host = Host {
+        host_id: "lab".into(),
+        os: "windows".into(),
+        os_version: "test".into(),
+        agent_version: "test".into(),
+    };
+    let path = r"\SystemRoot\System32\drivers\test.sys";
+    let event: serde_json::Value =
+        serde_json::from_str(&kernel_image_event(&host, path, false).unwrap()).unwrap();
+    assert_eq!(event["service"]["name"], "test.sys");
+    assert_eq!(event["service"]["executable_path"], path);
+    assert_eq!(event["raw"]["provider"], "SentinelForge-Kernel-Image");
+    assert_eq!(event["action"], "driver_load");
 }
 
 fn process_callback(
@@ -536,6 +593,6 @@ fn host_identity() -> Host {
         host_id,
         os: "windows".into(),
         os_version,
-        agent_version: env!("CARGO_PKG_VERSION").into(),
+        agent_version: sentinelforge_delivery::version().into(),
     }
 }

@@ -484,7 +484,7 @@ fn host_identity() -> anyhow::Result<Host> {
         host_id,
         os: "linux".into(),
         os_version,
-        agent_version: env!("CARGO_PKG_VERSION").into(),
+        agent_version: sentinelforge_delivery::version().into(),
     })
 }
 

@@ -18,14 +18,21 @@ openssl x509 -checkend 0 -noout -in "$1/server.crt"
 openssl x509 -noout -in "$1/ca.crt"
 diff -q <(openssl pkey -in "$1/server.key" -pubout) <(openssl x509 -in "$1/server.crt" -pubkey -noout) ||
   { echo 'Server key does not match certificate' >&2; exit 1; }
-clients=({gateway,event-store,detection,ueba,correlation}/nats {gateway,event-store}/clickhouse gateway/opa)
+clients=({gateway,event-store,detection,ueba,correlation}/nats {gateway,event-store}/clickhouse gateway/{opa,assistant,evidence} assistant/{assistant,evidence,model})
+kind() {
+  case "$1" in
+    gateway/evidence|assistant/assistant) echo server ;;
+    *) echo client ;;
+  esac
+}
 for pair in "${clients[@]}"; do
   dir="$3/$pair"
-  openssl verify -purpose sslclient -CAfile "$dir/ca.crt" "$dir/client.crt"
-  diff -q <(openssl pkey -in "$dir/client.key" -pubout) <(openssl x509 -in "$dir/client.crt" -pubkey -noout) ||
+  leaf=$(kind "$pair")
+  openssl verify -purpose "ssl$leaf" -CAfile "$dir/ca.crt" "$dir/$leaf.crt"
+  diff -q <(openssl pkey -in "$dir/$leaf.key" -pubout) <(openssl x509 -in "$dir/$leaf.crt" -pubkey -noout) ||
     { echo "Mismatched key for $pair" >&2; exit 1; }
 done
-for role in gateway event-store detection ueba correlation; do
+for role in gateway event-store detection ueba correlation assistant; do
   [[ ! -e $units/sentinelforge@$role.service.d ]] || { echo "Existing $role overrides" >&2; exit 1; }
 done
 curl --silent --show-error --fail --cacert "$3/gateway/clickhouse/ca.crt" \
@@ -37,7 +44,8 @@ install -m 600 "$1"/{server.crt,server.key,ca.crt} "$etc/"
 install -m 600 "$2" "$etc/database.env"
 for pair in "${clients[@]}"; do
   install -d -m 700 "$etc/$pair"
-  install -m 600 "$3/$pair"/{ca.crt,client.crt,client.key} "$etc/$pair/"
+  leaf=$(kind "$pair")
+  install -m 600 "$3/$pair"/{ca.crt,"$leaf.crt","$leaf.key"} "$etc/$pair/"
 done
 install -m 755 "$here/bin/"{gateway,event-store,detection} "$root/bin/"
 install -m 644 "$here"/{response,opa-authz}.rego "$root/"
@@ -51,6 +59,7 @@ ln -s ../venv/bin/sentinelforge-ueba "$root/bin/ueba"
 ln -s ../venv/bin/sentinelforge-m6-worker "$root/bin/correlation"
 ln -s ../venv/bin/sentinelforge-assistant "$root/bin/assistant"
 install -m 644 "$here"/{sentinelforge@.service,sentinelforge.target} "$units/"
+install -Dm 644 "$here/assistant.conf" "$units/sentinelforge@assistant.service.d/config.conf"
 for role in gateway event-store detection ueba correlation; do
   install -Dm 644 "$here/service-tls.conf" "$units/sentinelforge@$role.service.d/service-tls.conf"
 done

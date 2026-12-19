@@ -159,4 +159,13 @@ creates an Ed25519 key pair (protect the private key). Use
 to create a signed digest manifest and `... verify <artifact> <public-key>
 <manifest>` to verify it. Verification does not install or execute updates.
 See [verified package downloads](../deploy/README.md#download-and-verify-a-release)
-for the version-pinned `fetch` command and public key rotation.
+for the version-pinned `fetch` command and public key rotation. The packaged
+`sf-update` uses the same verifier and adds explicit administrator-only agent
+maintenance commands: `check-installed`, `apply TAG DIRECTORY` and `recover`.
+See [signed endpoint upgrades](../deploy/README.md#6-signed-endpoint-upgrades).
+
+The native gateway uses `SF_EVIDENCE_ADDR=127.0.0.1:8445` for assistant reads.
+Only GETs for events, alerts and incidents are registered on this TLS listener.
+`SF_EVIDENCE_{CA,CERT,KEY}_FILE` provides the server identity, and
+`SF_ASSISTANT_{CA,CERT,KEY}_FILE` provides the client identity for requests
+to `SF_ASSISTANT_URL`. The supplied systemd configuration provisions both.

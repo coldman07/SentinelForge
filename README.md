@@ -18,7 +18,7 @@
 
 ---
 
-> **[Download the release candidate](https://github.com/coldman07/SentinelForge/releases/tag/v0.1.0-rc.1)** · [Install and verify](deploy/README.md) · [Release notes](RELEASE.md)
+> **[Download the release candidate](https://github.com/coldman07/SentinelForge/releases/tag/v0.1.0-rc.2)** · [Install and verify](deploy/README.md) · [Release notes](RELEASE.md) · [Benchmarks](evaluation/README.md)
 >
 > Install one Linux mainframe and a separate Windows ETW or Linux eBPF agent on each endpoint. Docker Compose remains the local test stack. The architecture below includes longer-term design goals; the deployment guide describes the current runtime.
 
@@ -68,7 +68,7 @@ The design deliberately favours **explainability, auditability and controlled re
 | Analysts spend hours stitching evidence together | AI assistant that retrieves evidence and cites event IDs |
 | Auto-generated detections are risky | Validate → replay-test → review → approve → version → roll back |
 | Autonomous response can cause damage | RBAC, policy-as-code approval gates, tamper-evident audit log |
-| Agent updates can brick endpoints | Signed, staged rollouts with automatic rollback *(planned)* |
+| Agent updates can interrupt collection | Signed, staged endpoint updates with automatic rollback after failed startup |
 
 ## ✨ Key Features
 
@@ -78,7 +78,7 @@ The design deliberately favours **explainability, auditability and controlled re
 - **Agentic AI analyst** — natural-language investigation with citations and read-only tools.
 - **Adaptive rule lifecycle** — generate, validate, replay-test, approve, version and roll back detections.
 - **Policy-controlled response** — role permissions and approval gates enforced as code (OPA).
-- **Secure by design** — mTLS, signed updates, hash-chained audit log, agent self-protection *(planned)*.
+- **Endpoint protection** — mutual TLS, signed agent updates, local integrity checks, restricted service permissions and a hash-chained audit log.
 - **Measurable** — built-in benchmarking for precision, recall, FPR, latency and agent overhead.
 
 ## 🏗️ Architecture
@@ -502,7 +502,7 @@ ClickHouse and OPA clients accept `https://` endpoints with system roots, or a c
 
 ## 📊 Evaluation & Benchmarking
 
-SentinelForge is tested in an **isolated lab** with controlled, benign emulation scenarios (e.g., Atomic Red Team, Caldera).
+See the [evaluation methods and results](evaluation/README.md) for the diskless Linux VM test and isolated ingestion, detection and correlation runs. The following table describes the wider evaluation plan.
 
 **Scenario families:** suspicious process chains, authentication anomalies, persistence creation, suspicious file and network behaviour, multi-stage chains for correlation, and long benign runs for false-positive measurement.
 
@@ -517,7 +517,7 @@ SentinelForge is tested in an **isolated lab** with controlled, benign emulation
 | **Investigation efficiency** | Time-to-summary with vs. without the assistant |
 | **Rule workflow quality** | Candidate pass rate, review rejections, rollbacks |
 
-Ablations compare **rules only**, **UEBA only** and **hybrid** detection, with correlation on and off.
+Future comparisons will separate rules, UEBA and hybrid detection, with correlation on and off.
 
 ## 🔐 Security Model of the EDR Itself
 
@@ -526,9 +526,9 @@ An EDR is a high-value target, so its own security is a first-class requirement.
 | Risk | Mitigation |
 |---|---|
 | Rogue or spoofed agent | Enrolment tokens, per-agent credentials, mTLS |
-| Agent tampering or kill | Self-protection, integrity checks, watchdog, tamper alerts *(planned)* |
-| Malicious or bad updates | Signed artefacts (TUF/cosign), staged rollout, automatic rollback |
-| Telemetry tampering | Signed batches, server-side validation |
+| Agent tampering or kill | Restricted service access, recovery, executable pin, degraded heartbeats and overdue check-ins |
+| Malicious or bad updates | Ed25519 release signature, staged agent upgrade, version floor and rollback on readiness failure |
+| Telemetry tampering | TLS 1.3 with per-host client certificates and server-side validation |
 | Attacks on the AI layer | Telemetry as untrusted data, read-only tools, scoped permissions, logging |
 | Unsafe generated rules | Schema validation, replay testing, mandatory human approval |
 | Abuse of response actions | RBAC, OPA approval gates, justification, append-only audit |
@@ -579,12 +579,15 @@ An EDR is a high-value target, so its own security is a first-class requirement.
   - [x] Separate agent and mainframe packages, certificate-bound identities, bounded offline storage and sensor check-ins
   - [x] Distinct per-service certificates for native NATS, ClickHouse and OPA links, tested in the isolated package suite
   - [x] Signed package download to a staging directory with operator-managed trust key rotation
-  - [ ] Automated staged installation, rollback and minimum-version enforcement
-  - [ ] Kernel driver and tamper prevention enforcement
+  - [x] Native assistant, evidence and model links with separate mutual TLS identities
+  - [x] Automated staged agent installation, rollback and minimum-version enforcement
+  - [x] Service permissions, executable integrity checks, and optional Windows image-load driver source with WDK build and INF checks
+  - [ ] Microsoft driver signing, privileged driver validation and tamper resistance against privileged attackers
 - [ ] **M10** — Benchmarks, documentation, first public release
   - [x] Native deployment guide, package validation and synthetic loopback timings
   - [x] Windows agent, Linux agent and Linux mainframe release candidate with signed checksums
-  - [ ] Privileged endpoint validation, long-running resource and detection benchmarks, stable release
+  - [x] Privileged Linux eBPF guest validation, ten-minute sensor measurements and five-minute marker detection run
+  - [ ] Native service acceptance on the supported OS matrix, signed driver qualification and stable release
 
 **Future ideas:** macOS agent (Endpoint Security Framework), Sigma import/export tooling, ATT&CK coverage heatmap, multi-tenant mode, richer response playbooks, memory-scanning with YARA.
 

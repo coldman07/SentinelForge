@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 var packages = map[string]string{
@@ -20,11 +22,23 @@ var packages = map[string]string{
 	"mainframe":     "sentinelforge-mainframe-linux-x86_64.tar.gz",
 }
 
-// Fetch only an explicitly selected version into a new staging directory.
-// This tool never extracts or runs downloaded files.
+var versionSyntax = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$`)
+
+func validVersion(tag string) bool {
+	return len(tag) <= 64 && versionSyntax.MatchString(tag) && semver.IsValid(tag)
+}
+
+func matchesPackage(name string, body, sums []byte) bool {
+	digest := sha256.Sum256(body)
+	expected := hex.EncodeToString(digest[:]) + "  " + name
+	return strings.Count(string(sums), "  "+name+"\n") == 1 && strings.Contains("\n"+string(sums), "\n"+expected+"\n")
+}
+
+// Fetch only stages an explicitly selected version. Keep the signed metadata
+// so the privileged installer can verify everything again with local trust.
 func fetch(tag, target, keys, out string) error {
 	name, ok := packages[target]
-	if !ok || !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$`).MatchString(tag) {
+	if !ok || !validVersion(tag) {
 		return errors.New("expected a version tag and linux-agent, windows-agent or mainframe")
 	}
 	keyData, err := os.ReadFile(keys)
@@ -74,15 +88,16 @@ func fetch(tag, target, keys, out string) error {
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256(body)
-	expected := hex.EncodeToString(digest[:]) + "  " + name
-	for _, line := range strings.Split(string(sums), "\n") {
-		if line == expected {
-			if err := os.Mkdir(out, 0700); err != nil {
-				return err
-			}
-			return writeNew(filepath.Join(out, name), body, 0600)
+	if !matchesPackage(name, body, sums) {
+		return errors.New("download does not match signed package name and digest")
+	}
+	if err := os.Mkdir(out, 0700); err != nil {
+		return err
+	}
+	for file, data := range map[string][]byte{"SHA256SUMS": sums, "SHA256SUMS.json": signature, name: body} {
+		if err := writeNew(filepath.Join(out, file), data, 0600); err != nil {
+			return err
 		}
 	}
-	return errors.New("download does not match signed package name and digest")
+	return nil
 }

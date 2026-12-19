@@ -1,0 +1,34 @@
+name: Native endpoint acceptance
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Stage the signed agent for this checkout
+        shell: bash
+        working-directory: gateway
+        run: |
+          tag=$(tr -d '\r\n' <../agent/VERSION)
+          case "$RUNNER_OS" in
+            Windows) target=windows-agent ;;
+            Linux) target=linux-agent ;;
+            *) exit 1 ;;
+          esac
+          go run ./cmd/update-verify fetch "$tag" "$target" ../deploy/release.pub ../release
+      - name: Exercise service, mTLS and kernel events in the disposable runner
+        env:
+          SF_TEST_RUNNER: ${{ runner.environment }}
+        run: python evaluation/endpoint.py
