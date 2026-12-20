@@ -1,0 +1,25 @@
+title: Local systemd service definition changed
+id: dcbfb100-50e3-4c01-a0c5-3ab1fb4333de
+status: test
+description: Review new or modified local service definitions and service overrides.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  change:
+    action: [write, truncate, rename_to]
+    TargetFilename|startswith:
+      - '/etc/systemd/system/'
+      - '/run/systemd/system/'
+  unit:
+    TargetFilename|endswith: '.service'
+  override:
+    TargetFilename|contains: '.service.d/'
+    TargetFilename|endswith: '.conf'
+  condition: change and (unit or override)
+falsepositives:
+  - System administrators deploying or overriding services
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1543.002

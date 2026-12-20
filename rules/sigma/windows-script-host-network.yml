@@ -1,0 +1,23 @@
+title: Windows script host opened a remote TCP connection
+id: 33b87e6e-14a7-4b43-893b-2dd3986634bd
+status: test
+description: Check remote TCP connections attributed to Windows Script Host or the HTML application host.
+logsource:
+  product: windows
+  category: network_connection
+detection:
+  selection:
+    network.direction: outbound
+    Protocol: tcp
+    network.process.name: [wscript.exe, cscript.exe, mshta.exe]
+    DestinationIp|exists: true
+  local:
+    DestinationIp: ['', '::1', '::', '0.0.0.0']
+  loopback:
+    DestinationIp|startswith: ['127.', '::ffff:127.']
+  condition: selection and not (local or loopback)
+falsepositives:
+  - Enterprise logon scripts contacting internal services
+level: medium
+tags:
+  - attack.execution

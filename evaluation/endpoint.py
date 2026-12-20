@@ -73,6 +73,10 @@ def exercise(work):
     issue(work, host)
     observed = {kind: threading.Event() for kind in ("heartbeat", "process", "file", "network")}
     version = (ROOT / "agent/VERSION").read_text().strip()
+    previous = os.getenv("SF_UPGRADE_FROM")
+    old_heartbeat = threading.Event()
+    stage = ROOT / "release"
+    source = stage / "previous" if previous else stage
     name = "whoami.exe" if WINDOWS else "/usr/bin/id"
     probe = work / "sentinelforge-test.txt"
     short_probe = work / "sf-short-marker.txt"
@@ -102,6 +106,8 @@ def exercise(work):
                 return
             data = json.loads(self.rfile.read(length))
             if self.path == "/v1/heartbeat":
+                if previous and data["host_id"] == host and data["version"] == previous:
+                    old_heartbeat.set()
                 if data["host_id"] == host and data["version"] == version:
                     observed["heartbeat"].set()
                 self.reply(204)
@@ -110,6 +116,8 @@ def exercise(work):
                 if item["host"]["host_id"] != host:
                     self.reply(403)
                     return
+                if item["host"]["agent_version"] != version:
+                    continue
                 if item.get("process", {}).get("path", "").lower().endswith(name):
                     observed["process"].set()
                 kind = item.get("category")
@@ -152,7 +160,8 @@ def exercise(work):
         pkg = work / "package"
         pkg.mkdir()
         if WINDOWS:
-            with zipfile.ZipFile(ROOT / "release/sentinelforge-agent-windows-x86_64.zip") as archive:
+            updater = [Path(os.environ["ProgramFiles"]) / "SentinelForge Agent/sf-update.exe"]
+            with zipfile.ZipFile(source / "sentinelforge-agent-windows-x86_64.zip") as archive:
                 archive.extractall(pkg)
             install = [
                 "powershell",
@@ -171,14 +180,25 @@ def exercise(work):
                 "Stop-Service SentinelForgeWindowsSensor -ErrorAction Stop",
             ]
         else:
+            updater = ["sudo", "/usr/local/sbin/sf-update"]
             sp.run(
-                ["tar", "xzf", ROOT / "release/sentinelforge-agent-linux-x86_64.tar.gz", "-C", pkg],
-                check=True,
+                ["tar", "xzf", source / "sentinelforge-agent-linux-x86_64.tar.gz", "-C", pkg], check=True
             )
             install = ["sudo", "bash", pkg / "install.sh", url, work]
             stop = ["sudo", "systemctl", "stop", "sentinelforge-agent"]
         try:
             sp.run(install, check=True, timeout=90)
+            if previous:
+                if not old_heartbeat.wait(45):
+                    raise RuntimeError("missing pre-upgrade heartbeat")
+                sp.run([*updater, "apply", version, stage], check=True, timeout=180)
+                sp.run([*updater, "check-installed"], check=True, timeout=15)
+                replay = sp.run(
+                    [*updater, "apply", previous, source], capture_output=True, timeout=30, check=False
+                )
+                if replay.returncode == 0 or b"newer semantic version" not in replay.stderr:
+                    raise RuntimeError("downgrade rejection check failed")
+                print(f"Upgrade {previous} to {version} passed; replay rejected", flush=True)
             if not observed["heartbeat"].wait(45):
                 raise RuntimeError("missing authenticated heartbeat")
             deadline = time.monotonic() + 45

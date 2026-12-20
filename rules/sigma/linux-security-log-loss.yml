@@ -1,0 +1,23 @@
+title: Linux authentication or audit log removed or truncated
+id: 833fe2a0-4067-4c2b-8cf7-37adb6b086a7
+status: test
+description: Review removal or truncation of an active security log outside its rotation window.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    action: [delete, truncate]
+    TargetFilename:
+      - '/var/log/auth.log'
+      - '/var/log/secure'
+      - '/var/log/audit/audit.log'
+      - '/var/log/wtmp'
+      - '/var/log/btmp'
+  condition: selection
+falsepositives:
+  - Log rotation or authorized retention maintenance
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1070.002

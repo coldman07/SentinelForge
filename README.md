@@ -18,7 +18,7 @@
 
 ---
 
-> **[Download the release candidate](https://github.com/coldman07/SentinelForge/releases/tag/v0.1.0-rc.2)** · [Install and verify](deploy/README.md) · [Release notes](RELEASE.md) · [Benchmarks](evaluation/README.md)
+> **[Download the release candidate](https://github.com/coldman07/SentinelForge/releases/tag/v0.1.0-rc.3)** · [Install and verify](deploy/README.md) · [Sigma rules](rules/README.md) · [Release notes](RELEASE.md) · [Benchmarks](evaluation/README.md)
 >
 > Install one Linux mainframe and a separate Windows ETW or Linux eBPF agent on each endpoint. Docker Compose remains the local test stack. The architecture below includes longer-term design goals; the deployment guide describes the current runtime.
 
@@ -396,33 +396,17 @@ docker compose -f deploy/docker-compose.yml up -d --build nats clickhouse gatewa
 
 Wait for ClickHouse and NATS to become healthy, then open `http://127.0.0.1:8080/`. The gateway dashboard and event API bind to loopback. The first startup builds the Go and Rust images and may take several minutes.
 
-### Send a test event
+### Try the 16 built-in Sigma rules
 
-The included demo Sigma rule matches a process command line containing `sentinelforge-demo-marker`. Post this synthetic event to exercise ingestion, JetStream, detection, ClickHouse storage, and the dashboard. Use a new `event_id` each time you send it.
+In the Compose dashboard, select **Overview → Test Sigma rules → Send 16 test events**. The button is also in the Overview footer. After verification, select **View detections** to see just this run. Open a row to inspect the source event, matching rule and severity. No endpoint is required.
 
-```sh
-curl -i http://127.0.0.1:8080/v1/events \
-  -H 'Content-Type: application/json' \
-  -d '{"event_id":"8a73b89f-140a-4ff4-883a-3b56e13642ef","timestamp":"2026-11-09T00:00:00Z","host":{"host_id":"demo-linux-01","os":"linux","os_version":"local-demo","agent_version":"0.1.0"},"category":"process","action":"create","user":{"name":"demo-user","privilege":"standard"},"process":{"pid":48123,"name":"demo-process","path":"/usr/bin/demo-process","command_line":"demo-process --sentinelforge-demo-marker"},"raw":{"source":"manual-demo","provider":"quick-start"},"schema_version":"1.0"}'
-```
-
-On Windows PowerShell, use `curl.exe` and a here-string for the request body:
-
-```powershell
-$event = @'
-{"event_id":"8a73b89f-140a-4ff4-883a-3b56e13642ef","timestamp":"2026-11-09T00:00:00Z","host":{"host_id":"demo-linux-01","os":"linux","os_version":"local-demo","agent_version":"0.1.0"},"category":"process","action":"create","user":{"name":"demo-user","privilege":"standard"},"process":{"pid":48123,"name":"demo-process","path":"/usr/bin/demo-process","command_line":"demo-process --sentinelforge-demo-marker"},"raw":{"source":"manual-demo","provider":"quick-start"},"schema_version":"1.0"}
-'@
-curl.exe -i http://127.0.0.1:8080/v1/events -H "Content-Type: application/json" --data-binary $event
-```
-
-In either shell, query the event and alert APIs after a few seconds:
+For a terminal demo from the repository root, use Python 3.11+:
 
 ```sh
-curl http://127.0.0.1:8080/v1/events
-curl http://127.0.0.1:8080/v1/alerts
+python3 rules/demo.py
 ```
 
-The new event should appear with `host_id` set to `demo-linux-01`, and the matching alert should include the `SentinelForge Demo Marker Process` rule. The same data appears in the dashboard. A `202 Accepted` response means JetStream accepted the event; the event and alert APIs show what has reached ClickHouse.
+Both options send synthetic JSON for two `sf-lab-*` hosts to the local gateway. They create stored records and can trigger forwarding and correlation. Use an isolated lab. The samples never run commands or change the files described in the events. On an enrolled endpoint, save a new nonempty file named `sentinelforge-test.txt` in a temporary folder to check real sensor delivery. See the [rule catalog and tuning notes](rules/README.md).
 
 The detection worker loads `.yml` and `.yaml` rules recursively from `rules/sigma`. Set `SF_RULES_DIR` to use another directory. Matching events are published to the durable `SENTINELFORGE_ALERTS` stream. The Compose setup configures ClickHouse as user `sentinelforge` with the development password `sentinelforge-compose-local-password`; if you override `SF_CLICKHOUSE_PASSWORD`, Compose passes that same value to ClickHouse, the gateway, and the event-store consumer.
 
@@ -587,6 +571,7 @@ An EDR is a high-value target, so its own security is a first-class requirement.
   - [x] Native deployment guide, package validation and synthetic loopback timings
   - [x] Windows agent, Linux agent and Linux mainframe release candidate with signed checksums
   - [x] Privileged Linux eBPF guest validation, ten-minute sensor measurements and five-minute marker detection run
+  - [x] [Windows Server 2022 and Ubuntu 24.04 hosted service checks](https://github.com/coldman07/SentinelForge/actions/runs/50579027847) and replay tests for the default Sigma pack
   - [ ] Native service acceptance on the supported OS matrix, signed driver qualification and stable release
 
 **Future ideas:** macOS agent (Endpoint Security Framework), Sigma import/export tooling, ATT&CK coverage heatmap, multi-tenant mode, richer response playbooks, memory-scanning with YARA.

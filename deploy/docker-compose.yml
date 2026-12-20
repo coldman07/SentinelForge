@@ -102,6 +102,7 @@ services:
       SF_ASSISTANT_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
       SF_INTERNAL_API_BEARER_TOKEN: ${SF_INTERNAL_API_BEARER_TOKEN:-sentinelforge-compose-local-token}
       SF_TRUST_LOOPBACK_HOST_HEADER: "true"
+      SF_LAB_EXAMPLES: ${SF_LAB_EXAMPLES:-true}
       SF_OPA_URL: ${SF_OPA_URL:-http://opa:8181}
       SF_OPA_CA_FILE: ${SF_OPA_CA_FILE:-}
       SF_OPA_CERT_FILE: ${SF_OPA_CERT_FILE:-}

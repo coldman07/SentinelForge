@@ -1,0 +1,99 @@
+{
+  "sentinel-demo-marker": {
+    "id": "4dc4ca75-54e7-4bed-9f3f-72a4e85fae3a",
+    "os": "linux", "category": "process", "action": "create",
+    "positive": {"pid": 1001, "name": "demo", "path": "/opt/demo", "command_line": "demo --sentinelforge-demo-marker"},
+    "negative": {"command_line": "demo --version"}
+  },
+  "sentinel-test-file": {
+    "id": "6f7fac2b-ba7a-43f6-b6eb-129537c0ad6d",
+    "os": "windows", "category": "file", "action": "write",
+    "positive": {"path": "C:\\Lab\\sentinelforge-test.txt", "bytes_written": 12},
+    "negative": {"path": "C:\\Lab\\other-sentinelforge-test.txt"}
+  },
+  "linux-authorized-keys": {
+    "id": "2c783ca2-01ed-4a49-8523-026b87b01003",
+    "os": "linux", "category": "file", "action": "write",
+    "positive": {"path": "/home/demo/.ssh/authorized_keys", "bytes_written": 92},
+    "negative": {"path": "/home/demo/.ssh/known_hosts"}
+  },
+  "linux-cron-change": {
+    "id": "43ff8078-aba6-4545-9925-a5d4fbe1414e",
+    "os": "linux", "category": "file", "action": "rename_to",
+    "positive": {"path": "/etc/cron.d/lab-schedule"},
+    "negative": {"path": "/etc/cron.d.backup/lab-schedule"}
+  },
+  "linux-loader-preload": {
+    "id": "ca320d84-9d8d-4e5a-98bc-687acd91caac",
+    "os": "linux", "category": "file", "action": "write",
+    "positive": {"path": "/etc/ld.so.preload", "bytes_written": 18},
+    "negative": {"path": "/etc/ld.so.cache"}
+  },
+  "linux-security-log-loss": {
+    "id": "833fe2a0-4067-4c2b-8cf7-37adb6b086a7",
+    "os": "linux", "category": "file", "action": "truncate",
+    "positive": {"path": "/var/log/audit/audit.log"},
+    "negative": {"path": "/var/log/audit/audit.log.2"}
+  },
+  "linux-shared-memory-exec": {
+    "id": "7326743f-f99b-4bb7-b4bd-665ec720c3ea",
+    "os": "linux", "category": "process", "action": "create",
+    "positive": {"pid": 1002, "name": "lab-helper", "path": "/dev/shm/lab-helper", "command_line": "/dev/shm/lab-helper"},
+    "negative": {"path": "/usr/local/bin/lab-helper", "command_line": "/usr/local/bin/lab-helper"}
+  },
+  "linux-sudoers-change": {
+    "id": "115eb0dc-c255-4c16-a12f-4180a629d316",
+    "os": "linux", "category": "file", "action": "write",
+    "positive": {"path": "/etc/sudoers.d/lab-policy", "bytes_written": 32},
+    "negative": {"path": "/etc/sudoers.backup"}
+  },
+  "linux-systemd-service": {
+    "id": "dcbfb100-50e3-4c01-a0c5-3ab1fb4333de",
+    "os": "linux", "category": "file", "action": "rename_to",
+    "positive": {"path": "/etc/systemd/system/example.service.d/override.conf"},
+    "negative": {"path": "/etc/systemd/system/example.service.d/README"}
+  },
+  "windows-administrator-rdp": {
+    "id": "64ba8e46-fae3-4f9a-84ad-6d915caa955a",
+    "os": "windows", "category": "authentication", "action": "logon",
+    "positive": {"target": "LAB\\Administrator", "method": "remote_interactive", "outcome": "success", "source_address": "192.0.2.42"},
+    "negative": {"source_address": "127.0.0.1"}
+  },
+  "windows-event-log-deletion": {
+    "id": "acd47c64-6486-45cf-93de-21cae07686a5",
+    "os": "windows", "category": "file", "action": "delete",
+    "positive": {"path": "\\Device\\HarddiskVolume3\\Windows\\System32\\winevt\\Logs\\Security.evtx"},
+    "negative": {"path": "C:\\Lab\\Security.evtx"}
+  },
+  "windows-hosts-file": {
+    "id": "eb3e5703-fa73-41f1-8d81-631d0bd12631",
+    "os": "windows", "category": "file", "action": "write",
+    "positive": {"path": "C:\\WINDOWS\\System32\\drivers\\etc\\HOSTS", "bytes_written": 32},
+    "negative": {"path": "C:\\Windows\\System32\\drivers\\etc\\hosts.bak"}
+  },
+  "windows-public-exec": {
+    "id": "9ffdeddb-fc21-480e-b7bb-2e62f846d452",
+    "os": "windows", "category": "process", "action": "create",
+    "positive": {"pid": 4001, "name": "lab-helper.exe", "path": "\\Device\\HarddiskVolume3\\Users\\Public\\lab-helper.exe", "command_line": "lab-helper.exe"},
+    "negative": {"path": "C:\\Program Files\\Lab\\lab-helper.exe"}
+  },
+  "windows-script-host-network": {
+    "id": "33b87e6e-14a7-4b43-893b-2dd3986634bd",
+    "os": "windows", "category": "network", "action": "connect",
+    "positive": {"direction": "outbound", "protocol": "tcp", "remote_port": 443, "remote_address": "198.51.100.40", "process": {"name": "WScript.exe", "pid": 4002}},
+    "negative": {"remote_address": "::1"}
+  },
+  "windows-startup-folder": {
+    "id": "c178ac75-ee53-4546-812c-04fe420b2cf6",
+    "os": "windows", "category": "file", "action": "write",
+    "positive": {"path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Example.lnk", "bytes_written": 128},
+    "negative": {"path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\notes.txt"}
+  },
+  "windows-temporary-driver": {
+    "id": "07e69044-f777-46a4-89da-297ec5024025",
+    "os": "windows", "category": "service", "action": "driver_load",
+    "provider": "SentinelForge-Kernel-Image",
+    "positive": {"name": "example.sys", "state": "loaded", "executable_path": "\\Device\\HarddiskVolume3\\Windows\\Temp\\example.sys"},
+    "negative": {"executable_path": "C:\\Windows\\System32\\drivers\\example.sys"}
+  }
+}

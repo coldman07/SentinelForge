@@ -1,0 +1,20 @@
+title: Windows Security or System event log file deleted
+id: acd47c64-6486-45cf-93de-21cae07686a5
+status: test
+description: A kernel file deletion event referenced an active Windows event log file.
+logsource:
+  product: windows
+  category: file_event
+detection:
+  selection:
+    action: delete
+    TargetFilename|endswith:
+      - '\Windows\System32\winevt\Logs\Security.evtx'
+      - '\Windows\System32\winevt\Logs\System.evtx'
+  condition: selection
+falsepositives:
+  - Authorized event log recovery
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1070.001

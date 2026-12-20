@@ -312,8 +312,12 @@ fn main() -> anyhow::Result<()> {
                 continue;
             }
             let path = if observation.syscall == 8 {
-                let path = current_fd_path(observation.pid, observation.fd)
-                    .or_else(|| descriptor_paths.get(&descriptor).cloned());
+                // A later /proc lookup can see another file or a socket that
+                // reused this descriptor before we drained the write event.
+                let path = descriptor_paths
+                    .get(&descriptor)
+                    .cloned()
+                    .or_else(|| current_fd_path(observation.pid, observation.fd));
                 let Some(path) = path.filter(|value| is_file_like_path(value)) else {
                     continue;
                 };
@@ -495,11 +499,18 @@ fn read_trimmed(path: &str) -> Option<String> {
 }
 
 fn resolved_open_path(pid: u32, fd: i32, dirfd: i32, requested_path: &str) -> String {
-    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/fd/{fd}")) {
-        return path.to_string_lossy().into_owned();
-    }
-
     let requested = std::path::Path::new(requested_path);
+    // Preserve the syscall path at event time. A full buffer can be clipped.
+    if requested.is_absolute() && requested_path.len() < 255 {
+        return requested_path.to_owned();
+    }
+    if fd >= 0
+        && let Some(path) = current_fd_path(pid, fd)
+        && is_file_like_path(&path)
+        && (std::path::Path::new(&path).ends_with(requested) || path.starts_with(requested_path))
+    {
+        return path;
+    }
     if requested.is_absolute() {
         return requested_path.to_owned();
     }
@@ -512,6 +523,17 @@ fn resolved_open_path(pid: u32, fd: i32, dirfd: i32, requested_path: &str) -> St
     std::fs::read_link(base)
         .map(|directory| directory.join(requested).to_string_lossy().into_owned())
         .unwrap_or_else(|_| requested_path.to_owned())
+}
+
+#[test]
+fn reused_descriptor_does_not_replace_the_observed_filename() {
+    use std::os::fd::AsRawFd;
+    let replacement = std::fs::File::open("/dev/null").unwrap();
+    let observed = "/tmp/sentinelforge-test.txt";
+    assert_eq!(
+        resolved_open_path(std::process::id(), replacement.as_raw_fd(), -100, observed),
+        observed
+    );
 }
 
 fn current_fd_path(pid: u32, fd: i32) -> Option<String> {

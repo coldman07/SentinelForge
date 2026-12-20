@@ -4,6 +4,7 @@ import {
   Globe2, KeyRound, MessageSquareText, Monitor, Search, Server, Terminal, X,
 } from 'lucide-react';
 import { categories, detail, incident, label, level, levels, number, pages, pageSize, request, time } from './data';
+import examples from '../../rules/examples.json';
 
 const columns = {
   alerts: ['Severity', 'Detection', 'Endpoint', 'Engine', 'Observed'],
@@ -185,6 +186,69 @@ function Assistant({ context }) {
   </>;
 }
 
+function SigmaLab({ go }) {
+  const [progress, setProgress] = useState('');
+  const [finished, setFinished] = useState(false);
+  const [error, setError] = useState('');
+  const [run, setRun] = useState('');
+  const controller = useRef(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const cases = Object.values(examples);
+  const start = async () => {
+    if (controller.current) return;
+    controller.current = new AbortController();
+    const { signal } = controller.current;
+    const timeout = setTimeout(() => controller.current?.abort('timeout'), 30000);
+    try {
+      const id = `sf-lab-${crypto.randomUUID().slice(0, 8)}`;
+      setRun(id);
+      const expected = new Map();
+      for (const sample of cases) {
+        const event_id = crypto.randomUUID();
+        setProgress(`Sending event ${expected.size + 1} of ${cases.length}…`);
+        const response = await fetch('/v1/events', {
+          method: 'POST', signal, redirect: 'error', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event_id, timestamp: new Date().toISOString(), schema_version: '1.0',
+            host: { host_id: `${id}-${sample.os}`, os: sample.os, os_version: 'synthetic', agent_version: 'sigma-demo' },
+            category: sample.category, action: sample.action, [sample.category]: sample.positive,
+            raw: { source: id, provider: sample.provider || 'synthetic' },
+          }),
+        });
+        if (response.status !== 202) throw new Error(`Ingestion returned HTTP ${response.status}.`);
+        expected.set(event_id, sample.id);
+      }
+      while (!signal.aborted) {
+        const rows = await request(`alerts?q=${id}&limit=100`, signal);
+        for (const row of rows) {
+          if (row.rule_ids?.includes(expected.get(row.event_id))) expected.delete(row.event_id);
+        }
+        setProgress(`Verified ${cases.length - expected.size} of ${cases.length} rule matches.`);
+        if (!expected.size) return;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      signal.throwIfAborted();
+    } catch (e) {
+      if (signal.reason === 'timeout') setError('Some matches are missing. Check the detection worker and the installed rules.');
+      else if (!signal.aborted) setError(e.message);
+    } finally {
+      clearTimeout(timeout);
+      if (!signal.aborted || signal.reason === 'timeout') setFinished(true);
+    }
+  };
+  return <>
+    <h2>Test the detection pipeline</h2>
+    <p>Send one synthetic event per bundled rule from two simulated endpoints. Examples include a Windows startup shortcut, a remote logon and a Linux service change.</p>
+    <p>These records are stored in this lab and can trigger configured alert integrations. No commands run on your endpoints.</p>
+    {progress && <p role="status">{progress}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {run ? <>
+      <code>{run}</code>
+      <button className="control" disabled={!finished} onClick={() => go('alerts', { q: run })}>View detections <ArrowRight size={15} /></button>
+    </> : <button className="control emphasized" onClick={start}>Send {cases.length} test events</button>}
+  </>;
+}
+
 function Setup() {
   return <>
     <h2>Connect a sensor</h2>
@@ -195,6 +259,8 @@ function Setup() {
     <p>Use the x86-64 agent package and run <code>install.sh</code> as root. The sensor attaches to process, file and connection tracepoints.</p>
     <h3>Verify ingestion</h3>
     <p>Issue a client certificate for each host. After installation, start a process on the monitored endpoint and check the event stream for its host ID and source.</p>
+    <h3>Verify Sigma detection</h3>
+    <p>Save a new text file named <code>sentinelforge-test.txt</code> with a line of text on the monitored endpoint. Look for “SentinelForge endpoint test file written” in Detections.</p>
     <p>Package commands and certificate requirements are in <code>deploy/README.md</code>.</p>
   </>;
 }
@@ -203,7 +269,7 @@ export function Drawer({ item, open, go }) {
   const ref = useRef(null);
   const { kind, context } = item;
   const heading = { events: 'Event evidence', alerts: 'Detection details', incidents: 'Incident timeline',
-    hosts: 'Endpoint details', assistant: 'Investigation assistant', setup: 'Sensor setup' }[kind];
+    hosts: 'Endpoint details', assistant: 'Investigation assistant', setup: 'Sensor setup', lab: 'Sigma test' }[kind];
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
@@ -215,7 +281,7 @@ export function Drawer({ item, open, go }) {
       <h2>{heading}</h2><button className="control" aria-label="Close panel" onClick={() => open(null)}><X size={17} /></button>
     </div>
     <div className="drawer-body" key={kind}>
-      {kind === 'assistant' ? <Assistant context={context} /> : kind === 'setup' ? <Setup />
+      {kind === 'lab' ? <SigmaLab go={go} /> : kind === 'assistant' ? <Assistant context={context} /> : kind === 'setup' ? <Setup />
         : <Evidence item={item} go={go} ask={() => open({ kind: 'assistant', context: item })} />}
     </div>
   </dialog>;

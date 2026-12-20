@@ -1,0 +1,18 @@
+title: System-wide Linux library preload configuration changed
+id: ca320d84-9d8d-4e5a-98bc-687acd91caac
+status: test
+description: Review changes to the dynamic loader's system-wide list of preloaded libraries.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    action: [write, truncate, rename_to, delete]
+    TargetFilename: '/etc/ld.so.preload'
+  condition: selection
+falsepositives:
+  - Installation or removal of approved instrumentation libraries
+level: high
+tags:
+  - attack.persistence
+  - attack.t1574.006

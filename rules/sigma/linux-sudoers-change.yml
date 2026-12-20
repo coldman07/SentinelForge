@@ -1,0 +1,21 @@
+title: Linux sudo policy changed
+id: 115eb0dc-c255-4c16-a12f-4180a629d316
+status: test
+description: Review the granting or removal of elevated privileges in sudoers policy files.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  change:
+    action: [write, truncate, rename_to, delete]
+  policy:
+    TargetFilename: '/etc/sudoers'
+  dropin:
+    TargetFilename|startswith: '/etc/sudoers.d/'
+  condition: change and (policy or dropin)
+falsepositives:
+  - Administrative policy changes and host provisioning
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.t1548.003

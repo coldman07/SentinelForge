@@ -11,7 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-24.04]
+        mode: [install, upgrade]
     runs-on: ${{ matrix.os }}
+    env:
+      SF_UPGRADE_FROM: ${{ matrix.mode == 'upgrade' && 'v0.1.0-rc.2' || '' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -28,6 +31,9 @@ jobs:
             *) exit 1 ;;
           esac
           go run ./cmd/update-verify fetch "$tag" "$target" ../deploy/release.pub ../release
+          if [[ -n "$SF_UPGRADE_FROM" ]]; then
+            go run ./cmd/update-verify fetch "$SF_UPGRADE_FROM" "$target" ../deploy/release.pub ../release/previous
+          fi
       - name: Exercise service, mTLS and kernel events in the disposable runner
         env:
           SF_TEST_RUNNER: ${{ runner.environment }}

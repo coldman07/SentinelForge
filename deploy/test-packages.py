@@ -9,6 +9,7 @@ import http.server
 import json
 import math
 import os
+import runpy
 import secrets
 import socket
 import ssl
@@ -445,6 +446,7 @@ def main(work, seconds):
             else:
                 raise AssertionError(f"missing client certificate accepted at {role}")
         overview = get("/overview")
+        assert not overview.get("lab_examples")
         assert overview["host_count"] == 1 and overview["hosts"][0]["events"] == 2
         # More than one API page, from a single consistent baseline.
         event["process"]["command_line"] = "test"
@@ -469,6 +471,26 @@ def main(work, seconds):
         if seconds:
             benchmark(seconds, event, lambda batch: send(batch, url + "/batch"), get)
             assert all(p.poll() is None for p in workers)
+
+        # Keep the timed workload independent of the bundled rule examples.
+        examples = runpy.run_path(str(ROOT / "rules/demo.py"))["examples"]
+        run_id = "sf-lab-" + uuid.uuid4().hex[:12]
+        cases = list(examples(run_id, host))
+        rule_names = {
+            path.stem for path in (server / "rules").rglob("*") if path.suffix.lower() in (".yml", ".yaml")
+        }
+        assert rule_names == {c[0] for c in cases}
+        expected = {item["event_id"]: [rule_id] for _, rule_id, item in cases}
+        send([item for _, _, item in cases], url + "/batch")
+
+        def matched():
+            alerts = get("/alerts?q=" + run_id)
+            return {a["event_id"]: a["rule_ids"] for a in alerts} == expected
+
+        wait_for(matched, "bundled Sigma rule pack")
+        print(
+            f"PASS: verified all {len(cases)} bundled rule IDs through authenticated ingestion and storage"
+        )
 
 
 if __name__ == "__main__":

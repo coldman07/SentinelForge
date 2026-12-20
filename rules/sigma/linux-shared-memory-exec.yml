@@ -1,0 +1,16 @@
+title: Linux executable started from shared memory
+id: 7326743f-f99b-4bb7-b4bd-665ec720c3ea
+status: test
+description: A successful exec reported an executable path under the shared memory mount.
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    Image|startswith: '/dev/shm/'
+  condition: selection
+falsepositives:
+  - Applications that extract and execute helpers on a temporary memory filesystem
+level: high
+tags:
+  - attack.execution

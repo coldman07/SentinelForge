@@ -83,6 +83,19 @@ def checksum(name):
                     "sentinelforge-agent",
                     "sf-update",
                 )
+            else:
+                rules = ROOT / "rules/sigma"
+                expected = {
+                    f"rules/{p.relative_to(rules).as_posix()}": p
+                    for p in rules.rglob("*")
+                    if p.is_file() and p.suffix.lower() in (".yaml", ".yml")
+                }
+                if {f for f in files if f.startswith("rules/")} != set(expected) or not expected:
+                    raise ValueError("mainframe rule inventory differs from the checkout")
+                for entry, source in expected.items():
+                    body = archive.extractfile("./" + entry).read()
+                    if body.replace(b"\r\n", b"\n") != source.read_bytes().replace(b"\r\n", b"\n"):
+                        raise ValueError(f"stale rule: {entry}")
     if len(set(files)) != len(files) or not (ASSETS[name] | {"README.md", "LICENSE"}).issubset(files):
         raise ValueError(f"missing or duplicate files: {name}")
     return f"{hashlib.sha256(blob).hexdigest()}  {name}\n"

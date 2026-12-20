@@ -10,8 +10,9 @@ from its own process to avoid feeding its logging and metadata lookups back
 into the event stream.
 
 The file sensor correlates `sys_enter_openat` and `sys_exit_openat`. It emits
-only successful opens, resolves the opened path through `/proc/<pid>/fd/<fd>`
-when available, and records the Linux open flags in the file event. Actions
+only successful opens and records the Linux open flags. Complete absolute
+paths are preserved as requested, including symlinks. Relative or truncated
+paths use best-effort `/proc` resolution. Actions
 `open_create_intent` and `open_write_intent` describe requested flags; they do
 not claim a file was created or written. A successful `O_TRUNC` open is
 reported as `truncate`.
@@ -25,7 +26,8 @@ paired `rename_from` and `rename_to` events with a shared `correlation_id`;
 `renameat2` is optional on kernels without its tracepoint. Writes through an
 already-open descriptor are reported for the `write` syscall, including the
 successful byte count. Opened descriptor paths are cached until `close`; writes
-to pipe, socket, and anonymous-inode descriptors are omitted. Descriptors that
+to pipe, socket, and anonymous-inode descriptors are omitted where identifiable.
+Descriptor duplication, missing close events and PID reuse can affect attribution. Descriptors that
 were already open when the sensor started are resolved from `/proc` while they
 remain open. `pwrite64` and `writev` are separate additions.
 

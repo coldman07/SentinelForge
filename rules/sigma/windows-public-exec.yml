@@ -1,0 +1,19 @@
+title: Windows executable launched from Public or Windows Temp
+id: 9ffdeddb-fc21-480e-b7bb-2e62f846d452
+status: test
+description: Review executable launches from shared public folders or the system temporary directory.
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    Image|contains:
+      - '\Users\Public\'
+      - '\Windows\Temp\'
+    Image|endswith: '.exe'
+  condition: selection
+falsepositives:
+  - Self-extracting installers and deployment agents
+level: medium
+tags:
+  - attack.execution

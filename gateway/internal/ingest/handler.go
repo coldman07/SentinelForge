@@ -224,7 +224,14 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(data)
+	_ = json.NewEncoder(w).Encode(struct {
+		store.Overview
+		LabExamples bool `json:"lab_examples,omitempty"`
+	}{data, h.labExamplesEnabled()})
+}
+
+func (h *Handler) labExamplesEnabled() bool {
+	return h.publisher != nil && os.Getenv("SF_LAB_EXAMPLES") == "true"
 }
 
 func (h *Handler) events(w http.ResponseWriter, r *http.Request) {

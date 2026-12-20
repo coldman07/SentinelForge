@@ -1,0 +1,23 @@
+title: Windows kernel image loaded from a temporary or public folder
+id: 07e69044-f777-46a4-89da-297ec5024025
+status: test
+description: The optional kernel provider reported a driver image under a temporary or shared user path.
+logsource:
+  product: windows
+  category: service
+  service: SentinelForge-Kernel-Image
+detection:
+  selection:
+    action: driver_load
+    service.executable_path|contains:
+      - '\Windows\Temp\'
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+    service.executable_path|endswith: '.sys'
+  condition: selection
+falsepositives:
+  - Approved hardware or security product installers
+level: high
+tags:
+  - attack.persistence
+  - attack.t1543.003

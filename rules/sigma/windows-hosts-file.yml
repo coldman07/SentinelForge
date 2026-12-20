@@ -1,0 +1,18 @@
+title: Windows hosts file modified
+id: eb3e5703-fa73-41f1-8d81-631d0bd12631
+status: test
+description: Review local name resolution overrides and confirm the writing process is expected.
+logsource:
+  product: windows
+  category: file_event
+detection:
+  selection:
+    action: [write, delete]
+    TargetFilename|endswith: '\Windows\System32\drivers\etc\hosts'
+  condition: selection
+falsepositives:
+  - Approved development tools and corporate network configuration
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1565.001

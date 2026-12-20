@@ -477,6 +477,11 @@ fn scalar_matches(
 }
 
 fn wildcard_match(actual: &str, pattern: &str) -> bool {
+    // Actions and most paths in the bundled rules are literal. Avoid
+    // compiling a regex for each of those comparisons on every event.
+    if !pattern.contains(['*', '?']) {
+        return actual == pattern;
+    }
     let mut expression = String::from("^");
     for ch in pattern.chars() {
         match ch {

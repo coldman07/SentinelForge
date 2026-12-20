@@ -90,6 +90,7 @@ function App() {
   }
   const hosts = [...inventory.values()].filter((h) => [h.host_id, h.os, ...h.sources].join(' ').toLowerCase().includes(filter.q.toLowerCase()));
   const setup = () => open({ kind: 'setup' });
+  const showLab = data?.lab_examples ? () => open({ kind: 'lab' }) : null;
   return <>
     <header><div className="wrap mast">
       <a href="#overview" aria-label="SentinelForge home"><Brand /></a>
@@ -128,13 +129,14 @@ function App() {
       </div>
       {preview ? <>
         {overview.error && <div className="error" role="alert">{overview.error}<button className="link" onClick={refresh}>Retry</button></div>}
-        <Overview data={data} go={navigate} setHours={setHours} showSetup={setup} />
+        <Overview data={data} go={navigate} setHours={setHours} showSetup={setup} showLab={showLab} />
         <Records {...table} kind="alerts" preview {...recent} />
         <Records {...table} kind="events" preview {...events} />
       </> : <Records key={`${page}-${filter.host}`} {...table} kind={page} {...primary} loading={loading}
         error={primary.error || (sensors.error && 'Sensor status unavailable.')} count={data?.host_count}
         rows={page === 'hosts' ? hosts?.slice(filter.offset, filter.offset + pageSize + 1) : feed.rows} />}
       <footer><span>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+        {showLab && <button onClick={showLab}>Test Sigma rules</button>}
         <button onClick={setup}><Radio size={15} />Sensor setup</button></footer>
     </main>
     {panel && <Drawer item={panel} open={open} go={navigate} />}

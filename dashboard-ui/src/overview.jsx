@@ -107,7 +107,7 @@ function Distribution({ data, go }) {
   </section>;
 }
 
-export function Overview({ data, go, showSetup, setHours }) {
+export function Overview({ data, go, showSetup, setHours, showLab }) {
   return <>
     <Metrics data={data} go={go} />
     {data && (data.totals.events || data.totals.alerts
@@ -115,11 +115,14 @@ export function Overview({ data, go, showSetup, setHours }) {
       : <section className="panel quiet">
         <Radio size={32} strokeWidth={1.5} />
         <div><h2>No telemetry in this window</h2>
-          <p>{data.latest ? `Last event received ${time(data.latest)}.` : 'Connect a Windows or Linux sensor to start collecting events.'}</p>
+          <p>{data.latest ? `Last event received ${time(data.latest)}.` : showLab
+            ? 'Try the built-in Sigma rules with sample events, or connect a sensor.'
+            : 'Connect a Windows or Linux sensor to start collecting events.'}</p>
         </div>
         <div className="actions">
           {data.latest > data.end - 2160 * 3600000 && <button className="control" onClick={() => setHours(2160)}><Clock3 size={15} />Last 90 days</button>}
           <button className="control" onClick={showSetup}>Sensor setup <ArrowRight size={15} /></button>
+          {showLab && <button className="control emphasized" onClick={showLab}>Test Sigma rules</button>}
         </div>
       </section>)}
   </>;

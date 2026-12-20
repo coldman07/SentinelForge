@@ -14,6 +14,22 @@ type recordingPublisher struct {
 	calls int
 }
 
+func TestLabExamplesRequireExplicitOptInAndConsoleIngestion(t *testing.T) {
+	h := &Handler{publisher: &recordingPublisher{}}
+	t.Setenv("SF_LAB_EXAMPLES", "")
+	if h.labExamplesEnabled() {
+		t.Fatal("examples enabled by default")
+	}
+	t.Setenv("SF_LAB_EXAMPLES", "true")
+	if !h.labExamplesEnabled() {
+		t.Fatal("missing lab option")
+	}
+	h.publisher = nil
+	if h.labExamplesEnabled() {
+		t.Fatal("production console advertised lab ingestion")
+	}
+}
+
 func (p *recordingPublisher) Publish(event Event) error {
 	p.event = event
 	p.calls++

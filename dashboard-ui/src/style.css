@@ -116,7 +116,8 @@ i { display: inline-block; flex: none; width: 8px; height: 8px; background-color
 .charts { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(350px, 1fr); gap: 18px }
 .quiet { padding: 36px 24px; gap: 17px; color: var(--muted) }
 .quiet h2 { color: var(--text); margin-bottom: 4px }
-.quiet .actions { margin-left: auto }
+.quiet .actions { margin-left: auto; flex-wrap: wrap }
+footer { flex-wrap: wrap }
 .switch { background: var(--base); padding: 3px; border-radius: 6px; gap: 2px; border: 1px solid var(--line) }
 .switch button { font-size: 11.5px; font-weight: 530; padding: 3px 10px; border-radius: 4px }
 .switch [aria-pressed=true] { background: var(--strong); color: var(--text) }

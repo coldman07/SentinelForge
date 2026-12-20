@@ -205,15 +205,18 @@ fn event_json(xml: &str, host: &Host) -> Option<String> {
 }
 
 fn xml_field(xml: &str, name: &str) -> Option<String> {
-    let marker = format!("Name=\"{name}\">");
-    let start = xml.find(&marker)? + marker.len();
-    let end = xml[start..].find("</Data>")? + start;
-    let value = xml[start..end]
-        .replace("&amp;", "&")
+    // EvtRender can delimit attributes with either single or double quotes.
+    let value = ['\'', '"']
+        .into_iter()
+        .find_map(|q| xml.split_once(&format!("Name={q}{name}{q}>")))?
+        .1
+        .split_once("</Data>")?
+        .0
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&apos;", "'");
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
     (value != "-").then_some(value)
 }
 
@@ -230,10 +233,32 @@ fn xml_attribute(xml: &str, element: &str, attribute: &str) -> Option<String> {
     let element_start = xml.find(&opening)?;
     let element_end = xml[element_start..].find('>')? + element_start;
     let attributes = &xml[element_start..element_end];
-    let marker = format!("{attribute}=\"");
-    let start = attributes.find(&marker)? + marker.len();
-    let end = attributes[start..].find('"')? + start;
-    Some(attributes[start..end].to_owned())
+    let value = attributes.split_once(&format!("{attribute}="))?.1;
+    let quote = value.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    Some(value[1..].split_once(quote)?.0.to_owned())
+}
+
+#[test]
+fn rendered_logon_preserves_remote_account_and_origin() {
+    let host = Host {
+        host_id: "test".into(),
+        os: "windows".into(),
+        os_version: "test".into(),
+        agent_version: "test".into(),
+    };
+    for q in ['\'', '"'] {
+        let xml = format!(
+            "<Event><System><EventID>4624</EventID><TimeCreated SystemTime={q}2026-01-10T03:04:05Z{q}/></System>\
+             <EventData><Data Name={q}TargetDomainName{q}>LAB</Data><Data Name={q}TargetUserName{q}>Administrator</Data>\
+             <Data Name={q}LogonType{q}>10</Data><Data Name={q}IpAddress{q}>192.0.2.1</Data></EventData></Event>"
+        );
+        let event: serde_json::Value =
+            serde_json::from_str(&event_json(&xml, &host).unwrap()).unwrap();
+        assert_eq!(event["timestamp"], "2026-01-10T03:04:05Z");
+        assert_eq!(event["authentication"]["target"], r"LAB\Administrator");
+        assert_eq!(event["authentication"]["method"], "remote_interactive");
+        assert_eq!(event["authentication"]["source_address"], "192.0.2.1");
+    }
 }
 
 fn logon_method(logon_type: &str) -> &str {

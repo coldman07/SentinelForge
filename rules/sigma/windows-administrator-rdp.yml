@@ -1,0 +1,28 @@
+title: Remote interactive logon to Windows Administrator
+id: 64ba8e46-fae3-4f9a-84ad-6d915caa955a
+status: test
+description: Successful remote interactive logon to an account named Administrator from a non-loopback address.
+logsource:
+  product: windows
+  category: authentication
+detection:
+  success:
+    action: logon
+    authentication.method: remote_interactive
+    authentication.outcome: success
+    authentication.source_address|exists: true
+  user:
+    authentication.target: 'Administrator'
+  qualified_user:
+    authentication.target|endswith: '\Administrator'
+  missing_or_local:
+    authentication.source_address: ['', '-', '::1', '0.0.0.0', '::']
+  loopback:
+    authentication.source_address|startswith: ['127.', '::ffff:127.']
+  condition: success and (user or qualified_user) and not (missing_or_local or loopback)
+falsepositives:
+  - Approved remote administration
+level: medium
+tags:
+  - attack.lateral_movement
+  - attack.t1021.001

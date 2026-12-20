@@ -1,0 +1,27 @@
+title: Linux scheduled job configuration changed
+id: 43ff8078-aba6-4545-9925-a5d4fbe1414e
+status: test
+description: Check changes to system and per-user cron schedules against approved automation.
+logsource:
+  product: linux
+  category: file_event
+detection:
+  change:
+    action: [write, truncate, rename_to, delete]
+  schedule:
+    TargetFilename: '/etc/crontab'
+  directory:
+    TargetFilename|startswith:
+      - '/etc/cron.d/'
+      - '/etc/cron.hourly/'
+      - '/etc/cron.daily/'
+      - '/etc/cron.weekly/'
+      - '/etc/cron.monthly/'
+      - '/var/spool/cron/'
+  condition: change and (schedule or directory)
+falsepositives:
+  - Scheduled maintenance and package installation
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1053.003
