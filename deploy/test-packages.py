@@ -484,12 +484,20 @@ def main(work, seconds):
         send([item for _, _, item in cases], url + "/batch")
 
         def matched():
-            alerts = get("/alerts?q=" + run_id)
-            return {a["event_id"]: a["rule_ids"] for a in alerts} == expected
+            # The 122 preceding events warmed up UEBA. Require both engines to
+            # retain evidence for a shared event, in either delivery order.
+            alerts = get("/alerts?limit=100&q=" + run_id)
+            sigma = [a for a in alerts if a["alert"].get("detection_type", "sigma") == "sigma"]
+            ueba = {a["event_id"] for a in alerts if a["alert"].get("detection_type") == "ueba"}
+            return (
+                len(sigma) == len(expected)
+                and {a["event_id"]: a["rule_ids"] for a in sigma} == expected
+                and bool(ueba.intersection(expected))
+            )
 
-        wait_for(matched, "bundled Sigma rule pack")
+        wait_for(matched, "bundled Sigma rule pack and concurrent UEBA detections")
         print(
-            f"PASS: verified all {len(cases)} bundled rule IDs through authenticated ingestion and storage"
+            f"PASS: stored all {len(cases)} bundled Sigma matches alongside UEBA via authenticated ingestion"
         )
 
 

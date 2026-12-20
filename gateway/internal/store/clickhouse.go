@@ -42,6 +42,13 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(timestamp)
 ORDER BY (host_id, timestamp, event_id)`
 
+// Add the key column and extend the sorting key in one metadata change.
+// Older parts read as the empty type, also used by implicit Sigma envelopes.
+// Redeliveries of one engine must not replace another engine's detection.
+const alertEngineKey = `ALTER TABLE sentinelforge.alerts
+ADD COLUMN IF NOT EXISTS detection_type String,
+MODIFY ORDER BY (host_id, timestamp, event_id, detection_type)`
+
 const incidentSchema = `CREATE TABLE IF NOT EXISTS sentinelforge.incidents
 (
 	 incident_id String,
@@ -152,6 +159,9 @@ func (s *ClickHouseStore) EnsureSchema(ctx context.Context) error {
 	}
 	if err := s.query(ctx, "ALTER TABLE sentinelforge.alerts ADD COLUMN IF NOT EXISTS rule_titles Array(String) AFTER rule_ids"); err != nil {
 		return fmt.Errorf("add alert rule titles column: %w", err)
+	}
+	if err := s.query(ctx, alertEngineKey); err != nil {
+		return fmt.Errorf("extend alert key by detection type: %w", err)
 	}
 	if err := s.query(ctx, incidentSchema); err != nil {
 		return fmt.Errorf("create incidents table: %w", err)
@@ -341,11 +351,12 @@ FORMAT JSONEachRow`, where, limit, filter.Offset)
 }
 
 // InsertAlert stores a detection result and preserves the matched event as
-// evidence. The event ID is also the ReplacingMergeTree deduplication key.
+// evidence. An event can have independent Sigma and UEBA detections.
 func (s *ClickHouseStore) InsertAlert(ctx context.Context, alert []byte) error {
 	var envelope struct {
-		EventID string `json:"event_id"`
-		Event   struct {
+		DetectionType string `json:"detection_type"`
+		EventID       string `json:"event_id"`
+		Event         struct {
 			EventID   string `json:"event_id"`
 			Timestamp string `json:"timestamp"`
 			Host      struct {
@@ -369,23 +380,25 @@ func (s *ClickHouseStore) InsertAlert(ctx context.Context, alert []byte) error {
 		return fmt.Errorf("parse alert timestamp: %w", err)
 	}
 	row := struct {
-		EventID    string   `json:"event_id"`
-		Timestamp  string   `json:"timestamp"`
-		HostID     string   `json:"host_id"`
-		MatchCount uint32   `json:"match_count"`
-		RuleIDs    []string `json:"rule_ids"`
-		RuleTitles []string `json:"rule_titles"`
-		Levels     []string `json:"levels"`
-		AlertJSON  string   `json:"alert_json"`
+		DetectionType string   `json:"detection_type"`
+		EventID       string   `json:"event_id"`
+		Timestamp     string   `json:"timestamp"`
+		HostID        string   `json:"host_id"`
+		MatchCount    uint32   `json:"match_count"`
+		RuleIDs       []string `json:"rule_ids"`
+		RuleTitles    []string `json:"rule_titles"`
+		Levels        []string `json:"levels"`
+		AlertJSON     string   `json:"alert_json"`
 	}{
-		EventID:    envelope.EventID,
-		Timestamp:  timestamp.UTC().Format("2006-01-02 15:04:05.999999999"),
-		HostID:     envelope.Event.Host.HostID,
-		MatchCount: uint32(len(envelope.Matches)),
-		RuleIDs:    make([]string, 0, len(envelope.Matches)),
-		RuleTitles: make([]string, 0, len(envelope.Matches)),
-		Levels:     make([]string, 0, len(envelope.Matches)),
-		AlertJSON:  string(alert),
+		DetectionType: envelope.DetectionType,
+		EventID:       envelope.EventID,
+		Timestamp:     timestamp.UTC().Format("2006-01-02 15:04:05.999999999"),
+		HostID:        envelope.Event.Host.HostID,
+		MatchCount:    uint32(len(envelope.Matches)),
+		RuleIDs:       make([]string, 0, len(envelope.Matches)),
+		RuleTitles:    make([]string, 0, len(envelope.Matches)),
+		Levels:        make([]string, 0, len(envelope.Matches)),
+		AlertJSON:     string(alert),
 	}
 	for _, match := range envelope.Matches {
 		row.RuleIDs = append(row.RuleIDs, match.RuleID)
@@ -418,7 +431,7 @@ func (s *ClickHouseStore) ListRecentAlerts(ctx context.Context, limit int, filte
 	 levels,
 	 alert_json
 FROM sentinelforge.alerts FINAL %s
-ORDER BY timestamp DESC, event_id
+ORDER BY timestamp DESC, event_id, host_id, detection_type
 LIMIT %d OFFSET %d
 FORMAT JSONEachRow`, where, limit, filter.Offset)
 	body, err := s.requestParams(ctx, query, strings.NewReader(""), params)

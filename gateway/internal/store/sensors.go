@@ -70,7 +70,7 @@ func (s *ClickHouseStore) Sensors(ctx context.Context) ([]Sensor, error) {
 
 func (s *ClickHouseStore) Ready(ctx context.Context) error {
 	return s.query(ctx, `SELECT 1 FROM sentinelforge.events LIMIT 0
-		UNION ALL SELECT 1 FROM sentinelforge.alerts LIMIT 0
+		UNION ALL SELECT length(detection_type) FROM sentinelforge.alerts LIMIT 0
 		UNION ALL SELECT 1 FROM sentinelforge.incidents LIMIT 0
 		UNION ALL SELECT 1 FROM sentinelforge.sensors LIMIT 0`)
 }

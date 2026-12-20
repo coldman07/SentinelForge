@@ -15,6 +15,7 @@ The mainframe requires separately provisioned NATS JetStream and ClickHouse. The
 ## Changes since RC2
 
 - The [default Sigma pack](https://github.com/coldman07/SentinelForge/blob/v0.1.0-rc.3/rules/README.md) now includes seven Linux detections, seven Windows detections and two informational checks. Native mainframe installations and Compose load all 16 on startup.
+- ClickHouse now keeps both Sigma and UEBA detections for the same event. Back up an existing database before upgrading. Start the RC3 event store before the gateway to extend the alert sorting key. This cannot recover detections already lost to earlier merges.
 - In the Compose dashboard, use **Overview → Test Sigma rules → Send 16 test events**. This opt-in demo submits synthetic records through the normal pipeline, checks each rule ID and opens a filtered view. It can trigger configured integrations. The native console keeps synthetic ingestion disabled.
 - To check an enrolled endpoint, save a new text file named `sentinelforge-test.txt` with a line of text in a temporary folder. Check **Detections** for its path and host.
 - The Linux agent preserves captured absolute paths during descriptor reuse. The Windows agent accepts both quoting styles in Security log XML. RC2 endpoints can use `sf-update` to install this agent release. Mainframe rules are deployed separately.
