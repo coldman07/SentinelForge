@@ -75,6 +75,9 @@ def exercise(work):
     version = (ROOT / "agent/VERSION").read_text().strip()
     name = "whoami.exe" if WINDOWS else "/usr/bin/id"
     probe = work / "sf-test-marker.txt"
+    short_probe = work / "sf-short-marker.txt"
+    short_seen = threading.Event()
+    categories = {kind: threading.Event() for kind in ("file", "network")}
 
     class Receiver(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -108,8 +111,14 @@ def exercise(work):
                     return
                 if item.get("process", {}).get("path", "").lower().endswith(name):
                     observed["process"].set()
-                if item.get("file", {}).get("path", "").lower().endswith(probe.name):
+                kind = item.get("category")
+                if kind in categories:
+                    categories[kind].set()
+                path = item.get("file", {}).get("path", "").lower()
+                if path.endswith(probe.name):
                     observed["file"].set()
+                if path.endswith(short_probe.name):
+                    short_seen.set()
                 if item.get("network", {}).get("remote_port") == port:
                     observed["network"].set()
             self.reply(202)
@@ -162,14 +171,23 @@ def exercise(work):
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline and not all(v.is_set() for v in observed.values()):
                 sp.run([name], check=True, stdout=sp.DEVNULL)
-                probe.write_text("sentinelforge service test\n")
-                with socket.create_connection(("127.0.0.1", port), timeout=3):
-                    conn, _ = listener.accept()
-                    conn.close()
-                time.sleep(1)
+                # A Python timeout makes connect nonblocking (EINPROGRESS).
+                # The Linux probe reports only synchronous connect successes.
+                with probe.open("w") as marker:
+                    marker.write("sentinelforge service test\n")
+                    marker.flush()
+                    short_probe.write_text("short-lived file\n")
+                    with socket.create_connection(("127.0.0.1", port), timeout=None):
+                        conn, _ = listener.accept()
+                        conn.close()
+                    # Keep the marker descriptor stable during /proc resolution.
+                    observed["file"].wait(0.5)
+                time.sleep(0.5)
             results = {k: v.is_set() for k, v in observed.items()}
-            print(platform.system(), "native service", results, flush=True)
+            print(platform.system(), platform.release(), "native service", results, flush=True)
+            print("Short-lived marker:", short_seen.is_set(), flush=True)
             if not all(results.values()):
+                print("Received categories:", {k: v.is_set() for k, v in categories.items()}, flush=True)
                 raise RuntimeError("incomplete native coverage")
         finally:
             sp.run(stop, check=True, timeout=60)
