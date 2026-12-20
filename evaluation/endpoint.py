@@ -74,10 +74,11 @@ def exercise(work):
     observed = {kind: threading.Event() for kind in ("heartbeat", "process", "file", "network")}
     version = (ROOT / "agent/VERSION").read_text().strip()
     name = "whoami.exe" if WINDOWS else "/usr/bin/id"
-    probe = work / "sf-test-marker.txt"
+    probe = work / "sentinelforge-test.txt"
     short_probe = work / "sf-short-marker.txt"
     short_seen = threading.Event()
     categories = {kind: threading.Event() for kind in ("file", "network")}
+    file_checks = {kind: threading.Event() for kind in ("marker", "write", "workdir", "python", "child")}
 
     class Receiver(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -115,8 +116,20 @@ def exercise(work):
                 if kind in categories:
                     categories[kind].set()
                 path = item.get("file", {}).get("path", "").lower()
-                if path.endswith(probe.name):
-                    observed["file"].set()
+                if kind == "file":
+                    if item.get("action") == "write":
+                        file_checks["write"].set()
+                    if work.name.lower() in path:
+                        file_checks["workdir"].set()
+                    process = item["file"].get("process", {})
+                    if process.get("pid") == os.getpid():
+                        file_checks["python"].set()
+                    if path.endswith("sf-child-marker.txt"):
+                        file_checks["child"].set()
+                    if path.endswith(probe.name):
+                        file_checks["marker"].set()
+                        if item.get("action") == "write":
+                            observed["file"].set()
                 if path.endswith(short_probe.name):
                     short_seen.set()
                 if item.get("network", {}).get("remote_port") == port:
@@ -171,6 +184,13 @@ def exercise(work):
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline and not all(v.is_set() for v in observed.values()):
                 sp.run([name], check=True, stdout=sp.DEVNULL)
+                if not WINDOWS:
+                    sp.run(
+                        ["/usr/bin/tee", work / "sf-child-marker.txt"],
+                        input=b"file test\n",
+                        stdout=sp.DEVNULL,
+                        check=True,
+                    )
                 # A Python timeout makes connect nonblocking (EINPROGRESS).
                 # The Linux probe reports only synchronous connect successes.
                 with probe.open("w") as marker:
@@ -186,6 +206,7 @@ def exercise(work):
             results = {k: v.is_set() for k, v in observed.items()}
             print(platform.system(), platform.release(), "native service", results, flush=True)
             print("Short-lived marker:", short_seen.is_set(), flush=True)
+            print("File observations:", {k: v.is_set() for k, v in file_checks.items()}, flush=True)
             if not all(results.values()):
                 print("Received categories:", {k: v.is_set() for k, v in categories.items()}, flush=True)
                 raise RuntimeError("incomplete native coverage")

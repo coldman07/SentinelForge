@@ -1,0 +1,18 @@
+title: SentinelForge endpoint test file written
+id: 6f7fac2b-ba7a-43f6-b6eb-129537c0ad6d
+status: test
+description: Confirms file telemetry and rule delivery when an operator writes the reserved test filename.
+logsource:
+  category: file_event
+detection:
+  selection:
+    action: write
+    TargetFilename|endswith:
+      - '/sentinelforge-test.txt'
+      - '\sentinelforge-test.txt'
+  condition: selection
+falsepositives:
+  - A file with the reserved test name created by another application
+level: informational
+tags:
+  - sentinelforge.test
